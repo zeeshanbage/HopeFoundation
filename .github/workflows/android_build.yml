@@ -1,0 +1,92 @@
+name: Build & Release HOPE FOUNDATION APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'zulu'
+          cache: 'gradle'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm install
+
+      - name: Run Lint, Typecheck & Tests
+        run: |
+          npm run lint
+          npm run typecheck
+          npm test
+
+      - name: Update Version dynamically from GitHub run number
+        run: |
+          node -e "
+            const fs = require('fs');
+            const runNumber = '${{ github.run_number }}';
+            const newVer = '1.0.' + runNumber;
+
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            pkg.version = newVer;
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+
+            const app = JSON.parse(fs.readFileSync('app.json', 'utf8'));
+            app.expo.version = newVer;
+            if (!app.expo.android) app.expo.android = {};
+            app.expo.android.versionCode = parseInt(runNumber, 10);
+            fs.writeFileSync('app.json', JSON.stringify(app, null, 2) + '\n');
+
+            let gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+            gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode ' + parseInt(runNumber, 10));
+            gradle = gradle.replace(/versionName\s+\"[^\"]+\"/, 'versionName \"' + newVer + '\"');
+            fs.writeFileSync('android/app/build.gradle', gradle);
+            console.log('Updated version to ' + newVer + ' (versionCode ' + runNumber + ')');
+          "
+
+      - name: Build Release APK
+        working-directory: ./android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -PhermesEnabled=true --stacktrace
+
+      - name: Prepare Release APK
+        run: |
+          mkdir -p release-artifacts
+          cp android/app/build/outputs/apk/release/app-release.apk "release-artifacts/HopeFoundation_v1.0.${{ github.run_number }}.apk"
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HopeFoundation-APK-v1.0.${{ github.run_number }}
+          path: release-artifacts/*.apk
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+        with:
+          files: release-artifacts/*.apk
+          name: "HOPE FOUNDATION v1.0.${{ github.run_number }}"
+          tag_name: v1.0.${{ github.run_number }}
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

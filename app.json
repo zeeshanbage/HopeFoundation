@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "HOPE FOUNDATION",
+    "slug": "HopeFoundation",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.hopefoundation.register",
+      "versionCode": 1,
+      "permissions": []
+    },
+    "plugins": [
+      "expo-font"
+    ]
+  }
+}
+
