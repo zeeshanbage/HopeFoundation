@@ -9,14 +9,14 @@ export const SplashScreen: React.FC = () => {
       <View style={styles.card}>
         <HopeLogo size="large" />
         <Text style={styles.title}>HOPE FOUNDATION</Text>
-        <Text style={styles.subtitle}>Offline Donation Register</Text>
+        <Text style={styles.subtitle}>Together We Care, Together We Hope</Text>
         <View style={styles.divider} />
         <View style={styles.statusRow}>
           <ActivityIndicator size="small" color={HopeColors.green} />
-          <Text style={styles.loadingText}>Loading local donation records...</Text>
+          <Text style={styles.loadingText}>Loading donation registers...</Text>
         </View>
       </View>
-      <Text style={styles.footerText}>10 Registers • 12 Monthly Sheets • 100% Offline</Text>
+      <Text style={styles.footerText}>Every Donation, A Better Tomorrow</Text>
     </View>
   );
 };
@@ -34,7 +34,7 @@ const styles = StyleSheet.create({
     maxWidth: 340,
     backgroundColor: HopeColors.surface,
     borderRadius: 20,
-    paddingVertical: 36,
+    paddingVertical: 34,
     paddingHorizontal: 24,
     alignItems: 'center',
     borderWidth: 1,
@@ -42,7 +42,7 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   title: {
-    marginTop: 20,
+    marginTop: 18,
     fontSize: 22,
     fontWeight: '800',
     color: HopeColors.primary,
@@ -51,7 +51,7 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     marginTop: 6,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
     color: HopeColors.green,
     textAlign: 'center',
@@ -81,4 +81,3 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 });
-

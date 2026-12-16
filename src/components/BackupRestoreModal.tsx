@@ -12,8 +12,8 @@ import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { StorageService } from '../services/StorageService';
 import { HopeColors } from '../theme/theme';
 import {
-  AllRegistersData,
   BackupPreview,
+  HopeDatabaseState,
   LocalBackupInfo,
 } from '../types/donation';
 import {
@@ -26,9 +26,9 @@ import { ConfirmDialog } from './ConfirmDialog';
 
 interface BackupRestoreModalProps {
   visible: boolean;
-  allData: AllRegistersData;
+  database: HopeDatabaseState;
   onClose: () => void;
-  onDataRestored: (restoredData: AllRegistersData) => void;
+  onDataRestored: (restoredDb: HopeDatabaseState) => void;
 }
 
 function makeTimestampTag(): string {
@@ -47,7 +47,7 @@ function formatBytes(bytes: number): string {
 
 export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
   visible,
-  allData,
+  database,
   onClose,
   onDataRestored,
 }) => {
@@ -85,7 +85,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     setBusy(true);
     setBanner(null);
     try {
-      const payload = buildBackupPayload(allData);
+      const payload = buildBackupPayload(database);
       const json = JSON.stringify(payload, null, 2);
       const fileName = `HopeFoundation_Backup_${makeTimestampTag()}.json`;
       const result = await StorageService.exportFileToDevice(
@@ -115,7 +115,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     setBusy(true);
     setBanner(null);
     try {
-      const csv = buildCsvExport(allData);
+      const csv = buildCsvExport(database);
       const fileName = `HopeFoundation_Donations_${makeTimestampTag()}.csv`;
       const result = await StorageService.exportFileToDevice(
         fileName,
@@ -171,7 +171,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     setBusy(true);
     setBanner(null);
     try {
-      const payload = buildBackupPayload(allData);
+      const payload = buildBackupPayload(database);
       const fileName = `snapshot_${makeTimestampTag()}.json`;
       await StorageService.saveLocalSnapshot(
         fileName,
@@ -217,11 +217,11 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
     setPendingRestore(null);
     setBusy(true);
     try {
-      await StorageService.restoreFullDatabase(target.preview.registers);
-      onDataRestored(target.preview.registers);
+      await StorageService.restoreFullDatabase(target.preview.database);
+      onDataRestored(target.preview.database);
       setBanner({
         type: 'success',
-        text: `Restored backup (${target.preview.activeMonths} active monthly sheets, Total ${formatINR(target.preview.totalAmount)}).`,
+        text: `Restored backup (${target.preview.registerCount} registers, ${target.preview.entryCount} donor entries, Total ${formatINR(target.preview.totalAmount)}).`,
       });
     } catch (err) {
       setBanner({
@@ -329,7 +329,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
               <View style={styles.actionTextWrap}>
                 <Text style={styles.actionTitle}>Export to Excel / CSV</Text>
                 <Text style={styles.actionSubtitle}>
-                  All 10 registers, 12 months, and 100 donor columns (.csv)
+                  All registers, donor names, and 12 monthly columns (.csv)
                 </Text>
               </View>
               <Icon name="chevron-right" size={20} color={HopeColors.textMuted} />
@@ -429,7 +429,7 @@ export const BackupRestoreModal: React.FC<BackupRestoreModalProps> = ({
         confirmLabel="Restore Data"
         message={
           pendingRestore
-            ? `Source: ${pendingRestore.sourceLabel}\nActive Registers: ${pendingRestore.preview.activeRegisters}\nActive Monthly Sheets: ${pendingRestore.preview.activeMonths}\nBackup Total: ${formatINR(pendingRestore.preview.totalAmount)}\n\nThis will replace all current donation records across all 10 registers. Continue?`
+            ? `Source: ${pendingRestore.sourceLabel}\nRegisters: ${pendingRestore.preview.registerCount}\nDonor Entries: ${pendingRestore.preview.entryCount}\nBackup Total: ${formatINR(pendingRestore.preview.totalAmount)}\n\nThis will replace all current donation records across all registers. Continue?`
             : ''
         }
         onConfirm={confirmRestore}
@@ -641,4 +641,3 @@ const styles = StyleSheet.create({
     padding: 6,
   },
 });
-

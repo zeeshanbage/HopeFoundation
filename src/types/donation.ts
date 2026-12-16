@@ -1,7 +1,6 @@
-export const REGISTER_COUNT = 10;
-export const DONOR_COUNT = 100;
-export const INITIAL_VISIBLE_DONORS = 30;
-export const DONOR_EXPAND_STEP = 30;
+export const DEFAULT_REGISTER_COUNT = 4;
+export const INITIAL_VISIBLE_ENTRIES = 30;
+export const ENTRIES_EXPAND_STEP = 30;
 
 export const MONTHS = [
   'January',
@@ -18,39 +17,71 @@ export const MONTHS = [
   'December',
 ] as const;
 
+export const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
 export type MonthName = (typeof MONTHS)[number];
 
 /**
- * null represents an empty donor cell (counted as 0 in calculations).
+ * null represents an empty amount cell (counted as 0 in calculations).
  * number >= 0 represents an explicitly entered non-negative donation amount.
  */
 export type DonorAmount = number | null;
 
-export type MonthlySheetData = DonorAmount[]; // Always length 100
-
 /**
- * Map of monthIndex ("0".."11") -> MonthlySheetData (100 donor slots)
+ * Always length 12 (January .. December)
  */
-export type RegisterSheetsMap = Record<number, MonthlySheetData>;
+export type MonthlyAmounts = DonorAmount[];
 
-/**
- * Map of registerId (1..10) -> RegisterSheetsMap
- */
-export type AllRegistersData = Record<number, RegisterSheetsMap>;
+export interface RegisterRecord {
+  id: number;
+  name: string;
+  sortOrder: number;
+  updatedAt: number;
+  dirty?: boolean;
+}
+
+export interface DonorEntry {
+  id: string;
+  registerId: number;
+  rowOrder: number;
+  donorName: string;
+  amounts: MonthlyAmounts;
+  updatedAt: number;
+  dirty?: boolean;
+}
+
+export interface HopeDatabaseState {
+  registers: RegisterRecord[];
+  entriesByRegister: Record<number, DonorEntry[]>;
+}
 
 export interface RegisterSummary {
   registerId: number;
   name: string;
   totalAmount: number;
+  donorCount: number;
   activeMonthsCount: number;
-  filledEntriesCount: number;
 }
 
 export interface BackupPayload {
   app: 'HOPE_FOUNDATION';
-  schemaVersion: 1;
+  schemaVersion: 2;
   exportedAt: string;
-  registers: Record<string, Record<string, DonorAmount[]>>;
+  registers: RegisterRecord[];
+  entries: DonorEntry[];
 }
 
 export interface LocalBackupInfo {
@@ -61,9 +92,8 @@ export interface LocalBackupInfo {
 
 export interface BackupPreview {
   exportedAt: string;
-  activeRegisters: number;
-  activeMonths: number;
+  registerCount: number;
+  entryCount: number;
   totalAmount: number;
-  registers: AllRegistersData;
+  database: HopeDatabaseState;
 }
-

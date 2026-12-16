@@ -2,6 +2,8 @@
 /* global globalThis */
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+jest.mock('react-native-url-polyfill/auto', () => ({}));
+
 jest.mock('react-native', () => {
   const React = require('react');
   const createComponent = name => {
@@ -21,6 +23,7 @@ jest.mock('react-native', () => {
   return {
     View: createComponent('View'),
     Text: createComponent('Text'),
+    Image: createComponent('Image'),
     TextInput: createComponent('TextInput'),
     TouchableOpacity: createComponent('TouchableOpacity'),
     ScrollView,

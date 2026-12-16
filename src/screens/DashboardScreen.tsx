@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,44 +10,93 @@ import {
 } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { BackupRestoreModal } from '../components/BackupRestoreModal';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { HopeLogo } from '../components/HopeLogo';
+import { RegisterEditorModal } from '../components/RegisterEditorModal';
 import { HopeColors } from '../theme/theme';
-import { AllRegistersData, REGISTER_COUNT } from '../types/donation';
+import { HopeDatabaseState, RegisterRecord } from '../types/donation';
 import {
   formatINR,
   getGrandTotal,
   getRegisterSummary,
 } from '../utils/donationUtils';
 
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline';
+
 interface DashboardScreenProps {
-  allData: AllRegistersData;
+  database: HopeDatabaseState;
+  syncStatus: SyncStatus;
+  onManualSync: () => void;
   onSelectRegister: (registerId: number) => void;
-  onDataRestored: (restoredData: AllRegistersData) => void;
+  onAddRegister: (name: string) => void;
+  onRenameRegister: (registerId: number, newName: string) => void;
+  onDeleteRegister: (registerId: number) => void;
+  onDataRestored: (restoredDb: HopeDatabaseState) => void;
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
-  allData,
+  database,
+  syncStatus,
+  onManualSync,
   onSelectRegister,
+  onAddRegister,
+  onRenameRegister,
+  onDeleteRegister,
   onDataRestored,
 }) => {
   const { width } = useWindowDimensions();
   const [backupModalVisible, setBackupModalVisible] = useState(false);
+  const [editorState, setEditorState] = useState<{
+    visible: boolean;
+    mode: 'add' | 'rename';
+    registerId?: number;
+    initialName: string;
+  }>({ visible: false, mode: 'add', initialName: '' });
+  const [pendingDeleteReg, setPendingDeleteReg] =
+    useState<RegisterRecord | null>(null);
 
   const isNarrow = width < 330;
 
   const summaries = useMemo(() => {
-    const list = [];
-    for (let r = 1; r <= REGISTER_COUNT; r++) {
-      list.push(getRegisterSummary(r, allData));
-    }
-    return list;
-  }, [allData]);
+    return database.registers.map(reg =>
+      getRegisterSummary(reg, database.entriesByRegister[reg.id] || []),
+    );
+  }, [database]);
 
-  const grandTotal = useMemo(() => getGrandTotal(allData), [allData]);
+  const grandTotal = useMemo(() => getGrandTotal(database), [database]);
   const activeRegistersCount = useMemo(
-    () => summaries.filter(s => s.activeMonthsCount > 0).length,
+    () => summaries.filter(s => s.donorCount > 0).length,
     [summaries],
   );
+
+  const openAddRegisterModal = () => {
+    const nextNum = database.registers.length + 1;
+    setEditorState({
+      visible: true,
+      mode: 'add',
+      initialName: `Register ${nextNum}`,
+    });
+  };
+
+  const openRenameModal = (reg: RegisterRecord) => {
+    setEditorState({
+      visible: true,
+      mode: 'rename',
+      registerId: reg.id,
+      initialName: reg.name,
+    });
+  };
+
+  const handleEditorSave = (name: string) => {
+    const mode = editorState.mode;
+    const targetId = editorState.registerId;
+    setEditorState(prev => ({ ...prev, visible: false }));
+    if (mode === 'add') {
+      onAddRegister(name);
+    } else if (mode === 'rename' && targetId !== undefined) {
+      onRenameRegister(targetId, name);
+    }
+  };
 
   return (
     <View style={styles.container} testID="dashboard-screen">
@@ -56,10 +106,45 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           <HopeLogo size="medium" />
           <View style={styles.brandTextWrap}>
             <Text style={styles.brandTitle}>HOPE FOUNDATION</Text>
-            <View style={styles.offlineBadge}>
-              <View style={styles.offlineDot} />
-              <Text style={styles.offlineText}>Offline Register • Local SQLite</Text>
-            </View>
+            <TouchableOpacity
+              style={styles.syncBadge}
+              onPress={onManualSync}
+              activeOpacity={0.7}
+              testID="sync-status-btn">
+              {syncStatus === 'syncing' ? (
+                <ActivityIndicator size={11} color={HopeColors.primary} />
+              ) : (
+                <View
+                  style={[
+                    styles.syncDot,
+                    {
+                      backgroundColor:
+                        syncStatus === 'synced'
+                          ? HopeColors.green
+                          : HopeColors.warning,
+                    },
+                  ]}
+                />
+              )}
+              <Text
+                style={[
+                  styles.syncText,
+                  {
+                    color:
+                      syncStatus === 'synced'
+                        ? HopeColors.green
+                        : syncStatus === 'syncing'
+                        ? HopeColors.primary
+                        : HopeColors.warning,
+                  },
+                ]}>
+                {syncStatus === 'syncing'
+                  ? 'Syncing DB...'
+                  : syncStatus === 'synced'
+                  ? 'DB Connected • Synced'
+                  : 'Offline • Saved Locally'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -68,7 +153,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           onPress={() => setBackupModalVisible(true)}
           activeOpacity={0.8}
           testID="open-backup-modal-btn">
-          <Icon name="database-export-outline" size={18} color={HopeColors.primary} />
+          <Icon
+            name="database-export-outline"
+            size={18}
+            color={HopeColors.primary}
+          />
           <Text style={styles.backupBtnText}>Backup / CSV</Text>
         </TouchableOpacity>
       </View>
@@ -80,7 +169,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         {/* Grand Total Summary Banner */}
         <View style={styles.summaryCard}>
           <View style={styles.summaryMain}>
-            <Text style={styles.summaryLabel}>TOTAL ACROSS ALL 10 REGISTERS</Text>
+            <Text style={styles.summaryLabel}>
+              TOTAL ACROSS {database.registers.length} REGISTERS
+            </Text>
             <Text style={styles.summaryAmount} testID="dashboard-grand-total">
               {formatINR(grandTotal)}
             </Text>
@@ -88,32 +179,46 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           <View style={styles.summaryPill}>
             <Icon name="book-check-outline" size={16} color={HopeColors.green} />
             <Text style={styles.summaryPillText}>
-              {activeRegistersCount} / {REGISTER_COUNT} Active
+              {activeRegistersCount} / {database.registers.length} Active
             </Text>
           </View>
         </View>
 
-        {/* Section Title */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Donation Registers</Text>
-          <Text style={styles.sectionHint}>Tap any register to manage 12 monthly sheets</Text>
+        {/* Section Title + Add Register Button */}
+        <View style={styles.sectionHeaderRow}>
+          <View style={styles.sectionTitleWrap}>
+            <Text style={styles.sectionTitle}>Select Register</Text>
+            <Text style={styles.sectionHint}>
+              Tap to open, pencil to rename, or add new
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={styles.addRegBtn}
+            onPress={openAddRegisterModal}
+            activeOpacity={0.8}
+            testID="add-register-btn">
+            <Icon name="plus" size={16} color={HopeColors.white} />
+            <Text style={styles.addRegBtnText}>Add Register</Text>
+          </TouchableOpacity>
         </View>
 
-        {/* 10 Register Cards */}
+        {/* Updatable Register Cards Grid */}
         <View style={styles.grid}>
-          {summaries.map(reg => {
-            const hasActivity = reg.activeMonthsCount > 0;
+          {database.registers.map((reg, index) => {
+            const summary = summaries[index];
+            const hasActivity = summary && summary.donorCount > 0;
             return (
               <TouchableOpacity
-                key={reg.registerId}
+                key={reg.id}
                 style={[
                   styles.registerCard,
                   isNarrow && styles.registerCardFull,
                   hasActivity && styles.registerCardActive,
                 ]}
-                onPress={() => onSelectRegister(reg.registerId)}
+                onPress={() => onSelectRegister(reg.id)}
                 activeOpacity={0.78}
-                testID={`register-card-${reg.registerId}`}>
+                testID={`register-card-${reg.id}`}>
                 <View style={styles.cardTopRow}>
                   <View
                     style={[
@@ -125,27 +230,56 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                         styles.regBadgeText,
                         hasActivity && styles.regBadgeTextActive,
                       ]}>
-                      R{reg.registerId}
+                      R{index + 1}
                     </Text>
                   </View>
-                  <Icon
-                    name="chevron-right"
-                    size={20}
-                    color={HopeColors.primaryLight}
-                  />
+
+                  <View style={styles.cardIconActions}>
+                    <TouchableOpacity
+                      style={styles.cardActionIcon}
+                      onPress={() => openRenameModal(reg)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel={`Rename ${reg.name}`}
+                      testID={`edit-register-btn-${reg.id}`}>
+                      <Icon
+                        name="pencil-outline"
+                        size={16}
+                        color={HopeColors.primaryLight}
+                      />
+                    </TouchableOpacity>
+                    {database.registers.length > 1 && (
+                      <TouchableOpacity
+                        style={styles.cardActionIcon}
+                        onPress={() => setPendingDeleteReg(reg)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityLabel={`Delete ${reg.name}`}
+                        testID={`delete-register-btn-${reg.id}`}>
+                        <Icon
+                          name="trash-can-outline"
+                          size={16}
+                          color={HopeColors.error}
+                        />
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
 
-                <Text style={styles.regTitle}>{reg.name}</Text>
+                <Text
+                  style={styles.regTitle}
+                  numberOfLines={1}
+                  testID={`register-name-${reg.id}`}>
+                  {reg.name}
+                </Text>
 
                 <Text style={styles.regTotalLabel}>Total Recorded</Text>
                 <Text
                   style={[
                     styles.regTotalValue,
-                    reg.totalAmount > 0 && styles.regTotalValuePositive,
+                    summary.totalAmount > 0 && styles.regTotalValuePositive,
                   ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit>
-                  {formatINR(reg.totalAmount)}
+                  {formatINR(summary.totalAmount)}
                 </Text>
 
                 <View style={styles.regFooter}>
@@ -160,7 +294,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                     ]}
                   />
                   <Text style={styles.regMonthsText}>
-                    {reg.activeMonthsCount} / 12 Months
+                    {summary.donorCount} Donors • {summary.activeMonthsCount}/12 Mo
                   </Text>
                 </View>
               </TouchableOpacity>
@@ -169,9 +303,36 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </View>
       </ScrollView>
 
+      <RegisterEditorModal
+        visible={editorState.visible}
+        mode={editorState.mode}
+        initialName={editorState.initialName}
+        onSave={handleEditorSave}
+        onCancel={() => setEditorState(prev => ({ ...prev, visible: false }))}
+      />
+
+      <ConfirmDialog
+        visible={pendingDeleteReg !== null}
+        title="Delete Register?"
+        tone="danger"
+        confirmLabel="Delete"
+        message={
+          pendingDeleteReg
+            ? `Are you sure you want to delete "${pendingDeleteReg.name}" and all of its donor entries? This cannot be undone.`
+            : ''
+        }
+        onConfirm={() => {
+          if (pendingDeleteReg) {
+            onDeleteRegister(pendingDeleteReg.id);
+          }
+          setPendingDeleteReg(null);
+        }}
+        onCancel={() => setPendingDeleteReg(null)}
+      />
+
       <BackupRestoreModal
         visible={backupModalVisible}
-        allData={allData}
+        database={database}
         onClose={() => setBackupModalVisible(false)}
         onDataRestored={onDataRestored}
       />
@@ -187,7 +348,7 @@ const styles = StyleSheet.create({
   header: {
     backgroundColor: HopeColors.surface,
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: HopeColors.border,
     flexDirection: 'row',
@@ -198,34 +359,32 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
     flex: 1,
   },
   brandTextWrap: {
     flex: 1,
   },
   brandTitle: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '800',
     color: HopeColors.primary,
     letterSpacing: 0.5,
   },
-  offlineBadge: {
+  syncBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     marginTop: 2,
   },
-  offlineDot: {
+  syncDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
-    backgroundColor: HopeColors.green,
   },
-  offlineText: {
+  syncText: {
     fontSize: 11,
-    fontWeight: '600',
-    color: HopeColors.green,
+    fontWeight: '700',
   },
   backupBtn: {
     flexDirection: 'row',
@@ -290,8 +449,15 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: HopeColors.greenDark,
   },
-  sectionHeader: {
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     marginBottom: 12,
+    gap: 10,
+  },
+  sectionTitleWrap: {
+    flex: 1,
   },
   sectionTitle: {
     fontSize: 16,
@@ -302,6 +468,20 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: HopeColors.textSecondary,
     marginTop: 2,
+  },
+  addRegBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: HopeColors.green,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  addRegBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: HopeColors.white,
   },
   grid: {
     flexDirection: 'row',
@@ -350,8 +530,18 @@ const styles = StyleSheet.create({
   regBadgeTextActive: {
     color: HopeColors.white,
   },
+  cardIconActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  cardActionIcon: {
+    padding: 4,
+    borderRadius: 6,
+    backgroundColor: HopeColors.surfaceMuted,
+  },
   regTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
     color: HopeColors.textPrimary,
     marginBottom: 8,
@@ -385,9 +575,8 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   regMonthsText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
     color: HopeColors.textSecondary,
   },
 });
-

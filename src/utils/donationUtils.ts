@@ -1,64 +1,160 @@
 import {
-  AllRegistersData,
   BackupPayload,
   BackupPreview,
-  DONOR_COUNT,
-  DONOR_EXPAND_STEP,
+  DEFAULT_REGISTER_COUNT,
   DonorAmount,
-  INITIAL_VISIBLE_DONORS,
+  DonorEntry,
+  ENTRIES_EXPAND_STEP,
+  HopeDatabaseState,
+  INITIAL_VISIBLE_ENTRIES,
   MONTHS,
-  MonthlySheetData,
-  REGISTER_COUNT,
+  MonthlyAmounts,
+  RegisterRecord,
   RegisterSummary,
+  SHORT_MONTHS,
 } from '../types/donation';
 
-const MAX_DONATION_AMOUNT = 1_000_000_000_000; // 1 Trillion safety cap
+const MAX_DONATION_AMOUNT = 1_000_000_000_000;
 
-export function createBlankSheet(): MonthlySheetData {
-  return Array<DonorAmount>(DONOR_COUNT).fill(null);
+export function createEmptyAmounts(): MonthlyAmounts {
+  return Array<DonorAmount>(MONTHS.length).fill(null);
 }
 
-export function normalizeSheet(raw?: unknown): MonthlySheetData {
-  const sheet = createBlankSheet();
+export function normalizeAmounts(raw?: unknown): MonthlyAmounts {
+  const out = createEmptyAmounts();
   if (!Array.isArray(raw)) {
-    return sheet;
+    return out;
   }
-  for (let i = 0; i < DONOR_COUNT; i++) {
+  for (let i = 0; i < MONTHS.length; i++) {
     const val = raw[i];
     if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
-      sheet[i] = Math.round(val * 100) / 100;
+      out[i] = Math.round(val * 100) / 100;
     } else {
-      sheet[i] = null;
+      out[i] = null;
     }
   }
-  return sheet;
+  return out;
 }
 
-export function createEmptyDatabase(): AllRegistersData {
-  const data: AllRegistersData = {};
-  for (let r = 1; r <= REGISTER_COUNT; r++) {
-    data[r] = {};
-    for (let m = 0; m < MONTHS.length; m++) {
-      data[r][m] = createBlankSheet();
+export function generateEntryId(registerId: number): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `r${registerId}_${Date.now()}_${rand}`;
+}
+
+export function createEmptyRow(
+  registerId: number,
+  rowOrder: number,
+): DonorEntry {
+  return {
+    id: generateEntryId(registerId),
+    registerId,
+    rowOrder,
+    donorName: '',
+    amounts: createEmptyAmounts(),
+    updatedAt: 0,
+  };
+}
+
+export function isEntryBlank(entry: DonorEntry): boolean {
+  if (entry.donorName.trim().length > 0) {
+    return false;
+  }
+  for (let m = 0; m < MONTHS.length; m++) {
+    if (entry.amounts[m] !== null && entry.amounts[m] !== undefined) {
+      return false;
     }
   }
-  return data;
+  return true;
 }
 
-export function getRegisterName(registerId: number): string {
-  return `Register ${registerId}`;
-}
-
-export function getNextVisibleDonorCount(currentVisible: number): number {
-  if (currentVisible >= DONOR_COUNT) {
-    return DONOR_COUNT;
+/**
+ * Ensures every register always has exactly one trailing empty row at the end
+ * so the user never needs to tap an "Add Row" button.
+ */
+export function ensureTrailingEmptyRow(
+  entries: DonorEntry[],
+  registerId: number,
+  pruneMiddleBlanks: boolean = false,
+): DonorEntry[] {
+  const cleaned: DonorEntry[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i];
+    const isLast = i === entries.length - 1;
+    if (isEntryBlank(item)) {
+      if (pruneMiddleBlanks && !isLast) {
+        continue;
+      }
+      if (!pruneMiddleBlanks && !isLast && i === entries.length - 2 && isEntryBlank(entries[entries.length - 1])) {
+        continue;
+      }
+    }
+    cleaned.push({
+      ...item,
+      registerId,
+      rowOrder: cleaned.length,
+    });
   }
-  return Math.min(DONOR_COUNT, currentVisible + DONOR_EXPAND_STEP);
+
+  // Strip multiple trailing blank rows down to 1, or append 1 if none
+  while (
+    cleaned.length >= 2 &&
+    isEntryBlank(cleaned[cleaned.length - 1]) &&
+    isEntryBlank(cleaned[cleaned.length - 2])
+  ) {
+    cleaned.pop();
+  }
+
+  if (cleaned.length === 0 || !isEntryBlank(cleaned[cleaned.length - 1])) {
+    cleaned.push(createEmptyRow(registerId, cleaned.length));
+  }
+
+  return cleaned.map((row, idx) =>
+    row.rowOrder === idx ? row : { ...row, rowOrder: idx },
+  );
+}
+
+export function createDefaultRegisters(): RegisterRecord[] {
+  const list: RegisterRecord[] = [];
+  for (let i = 1; i <= DEFAULT_REGISTER_COUNT; i++) {
+    list.push({
+      id: i,
+      name: `Register ${i}`,
+      sortOrder: i,
+      updatedAt: 0,
+    });
+  }
+  return list;
+}
+
+export function createDefaultDatabase(): HopeDatabaseState {
+  const registers = createDefaultRegisters();
+  const entriesByRegister: Record<number, DonorEntry[]> = {};
+  for (const reg of registers) {
+    entriesByRegister[reg.id] = [createEmptyRow(reg.id, 0)];
+  }
+  return { registers, entriesByRegister };
+}
+
+export function getNextRegisterId(registers: RegisterRecord[]): number {
+  let maxId = 0;
+  for (const reg of registers) {
+    if (reg.id > maxId) maxId = reg.id;
+  }
+  return maxId + 1;
+}
+
+export function getNextVisibleEntryCount(
+  currentVisible: number,
+  totalSavedCount: number,
+): number {
+  if (currentVisible >= totalSavedCount) {
+    return Math.max(INITIAL_VISIBLE_ENTRIES, totalSavedCount);
+  }
+  return Math.min(totalSavedCount, currentVisible + ENTRIES_EXPAND_STEP);
 }
 
 /**
  * Formats a non-negative number using Indian currency numbering (lakhs, crores).
- * Example: 1234567 -> ₹12,34,567 ; 1250.5 -> ₹1,250.50
  */
 export function formatINR(amount: number): string {
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -87,11 +183,9 @@ export interface AmountValidationResult {
   error?: string;
 }
 
-/**
- * Validates user text input for a donor amount.
- * Rejects negatives, letters, multiple decimal points, or >2 decimal digits.
- */
-export function parseAndValidateAmountInput(rawText: string): AmountValidationResult {
+export function parseAndValidateAmountInput(
+  rawText: string,
+): AmountValidationResult {
   const trimmed = rawText.trim();
   if (trimmed === '') {
     return { valid: true, value: null, sanitizedText: '' };
@@ -106,7 +200,6 @@ export function parseAndValidateAmountInput(rawText: string): AmountValidationRe
     };
   }
 
-  // Allow digits with optional single decimal point and up to 2 decimal places
   const numericPattern = /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/;
   if (!numericPattern.test(trimmed)) {
     if (/^\d+\.\d{3,}$/.test(trimmed)) {
@@ -144,10 +237,9 @@ export function parseAndValidateAmountInput(rawText: string): AmountValidationRe
     };
   }
 
-  const normalizedValue = Math.round(parsed * 100) / 100;
   return {
     valid: true,
-    value: normalizedValue,
+    value: Math.round(parsed * 100) / 100,
     sanitizedText: trimmed,
   };
 }
@@ -159,50 +251,62 @@ export function formatAmountForInput(amount: DonorAmount): string {
   return String(amount);
 }
 
-/**
- * Calculates total of all 100 donor slots (including hidden columns).
- */
-export function calculateSheetTotal(sheet: MonthlySheetData): number {
-  let sumCents = 0;
-  for (let i = 0; i < DONOR_COUNT; i++) {
-    const val = sheet[i];
-    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-      sumCents += Math.round(val * 100);
-    }
-  }
-  return sumCents / 100;
-}
-
-export function calculateHiddenColumnsTotal(
-  sheet: MonthlySheetData,
-  visibleCount: number = INITIAL_VISIBLE_DONORS,
+export function calculateMonthTotalForEntries(
+  entries: DonorEntry[],
+  monthIndex: number,
 ): number {
-  let sumCents = 0;
-  for (let i = visibleCount; i < DONOR_COUNT; i++) {
-    const val = sheet[i];
+  let cents = 0;
+  for (const entry of entries) {
+    const val = entry.amounts[monthIndex];
     if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-      sumCents += Math.round(val * 100);
+      cents += Math.round(val * 100);
     }
   }
-  return sumCents / 100;
+  return cents / 100;
 }
 
-export function countEnteredDonors(sheet: MonthlySheetData): number {
-  let count = 0;
-  for (let i = 0; i < DONOR_COUNT; i++) {
-    if (sheet[i] !== null && sheet[i] !== undefined) {
-      count++;
+export function calculateAllMonthTotals(entries: DonorEntry[]): number[] {
+  return MONTHS.map((_, idx) => calculateMonthTotalForEntries(entries, idx));
+}
+
+export function calculateHiddenEntriesMonthTotal(
+  savedEntries: DonorEntry[],
+  monthIndex: number,
+  visibleCount: number,
+): number {
+  if (savedEntries.length <= visibleCount) {
+    return 0;
+  }
+  let cents = 0;
+  for (let i = visibleCount; i < savedEntries.length; i++) {
+    const val = savedEntries[i].amounts[monthIndex];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      cents += Math.round(val * 100);
     }
   }
-  return count;
+  return cents / 100;
 }
 
-/**
- * Returns true if the monthly sheet has any entered value (non-null).
- */
-export function hasSheetData(sheet: MonthlySheetData): boolean {
-  for (let i = 0; i < DONOR_COUNT; i++) {
-    if (sheet[i] !== null && sheet[i] !== undefined) {
+export function calculateRegisterTotal(entries: DonorEntry[]): number {
+  let cents = 0;
+  for (const entry of entries) {
+    for (let m = 0; m < MONTHS.length; m++) {
+      const val = entry.amounts[m];
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        cents += Math.round(val * 100);
+      }
+    }
+  }
+  return cents / 100;
+}
+
+export function hasMonthDataInEntries(
+  entries: DonorEntry[],
+  monthIndex: number,
+): boolean {
+  for (const entry of entries) {
+    const val = entry.amounts[monthIndex];
+    if (val !== null && val !== undefined) {
       return true;
     }
   }
@@ -210,40 +314,33 @@ export function hasSheetData(sheet: MonthlySheetData): boolean {
 }
 
 export function getRegisterSummary(
-  registerId: number,
-  allData: AllRegistersData,
+  register: RegisterRecord,
+  entries: DonorEntry[],
 ): RegisterSummary {
-  const sheets = allData[registerId] || {};
-  let totalCents = 0;
+  const nonBlank = entries.filter(e => !isEntryBlank(e));
   let activeMonthsCount = 0;
-  let filledEntriesCount = 0;
-
   for (let m = 0; m < MONTHS.length; m++) {
-    const sheet = sheets[m];
-    if (!sheet) continue;
-    const monthEntered = countEnteredDonors(sheet);
-    if (monthEntered > 0) {
+    if (hasMonthDataInEntries(nonBlank, m)) {
       activeMonthsCount++;
-      filledEntriesCount += monthEntered;
-      totalCents += Math.round(calculateSheetTotal(sheet) * 100);
     }
   }
 
   return {
-    registerId,
-    name: getRegisterName(registerId),
-    totalAmount: totalCents / 100,
+    registerId: register.id,
+    name: register.name,
+    totalAmount: calculateRegisterTotal(nonBlank),
+    donorCount: nonBlank.length,
     activeMonthsCount,
-    filledEntriesCount,
   };
 }
 
-export function getGrandTotal(allData: AllRegistersData): number {
-  let totalCents = 0;
-  for (let r = 1; r <= REGISTER_COUNT; r++) {
-    totalCents += Math.round(getRegisterSummary(r, allData).totalAmount * 100);
+export function getGrandTotal(db: HopeDatabaseState): number {
+  let cents = 0;
+  for (const reg of db.registers) {
+    const entries = db.entriesByRegister[reg.id] || [];
+    cents += Math.round(calculateRegisterTotal(entries) * 100);
   }
-  return totalCents / 100;
+  return cents / 100;
 }
 
 function escapeCsvCell(value: string | number): string {
@@ -255,57 +352,83 @@ function escapeCsvCell(value: string | number): string {
 }
 
 /**
- * Builds UTF-8 BOM CSV compatible with Microsoft Excel & Google Sheets.
- * Includes Register, Month, Total (INR), and Donor 1..Donor 100 columns.
+ * Builds Excel-compatible UTF-8 BOM CSV across all dynamic registers & donor rows.
  */
-export function buildCsvExport(
-  allData: AllRegistersData,
-  registerFilter?: number,
-): string {
-  const headers: string[] = ['Register', 'Month', 'Total (INR)'];
-  for (let d = 1; d <= DONOR_COUNT; d++) {
-    headers.push(`Donor ${d}`);
-  }
-
+export function buildCsvExport(db: HopeDatabaseState): string {
+  const headers = [
+    'Register',
+    'Sr.No',
+    'Donor Name',
+    ...SHORT_MONTHS.map(m => `${m} (INR)`),
+    'Row Total (INR)',
+  ];
   const lines: string[] = [headers.map(escapeCsvCell).join(',')];
 
-  const startReg = registerFilter ?? 1;
-  const endReg = registerFilter ?? REGISTER_COUNT;
-
-  for (let r = startReg; r <= endReg; r++) {
-    const regName = getRegisterName(r);
-    const sheets = allData[r] || {};
-    for (let m = 0; m < MONTHS.length; m++) {
-      const sheet = sheets[m] || createBlankSheet();
-      const total = calculateSheetTotal(sheet);
-      const row: (string | number)[] = [regName, MONTHS[m], total.toFixed(2)];
-      for (let d = 0; d < DONOR_COUNT; d++) {
-        const val = sheet[d];
-        row.push(val === null || val === undefined ? '' : val);
-      }
-      lines.push(row.map(escapeCsvCell).join(','));
+  for (const reg of db.registers) {
+    const rows = (db.entriesByRegister[reg.id] || []).filter(
+      e => !isEntryBlank(e),
+    );
+    if (rows.length === 0) {
+      lines.push(
+        [reg.name, 1, '', ...Array(12).fill(''), '0.00']
+          .map(escapeCsvCell)
+          .join(','),
+      );
+      continue;
     }
+    rows.forEach((row, index) => {
+      let rowCents = 0;
+      const monthCells = row.amounts.map(amt => {
+        if (amt === null || amt === undefined) return '';
+        rowCents += Math.round(amt * 100);
+        return amt;
+      });
+      lines.push(
+        [
+          reg.name,
+          index + 1,
+          row.donorName,
+          ...monthCells,
+          (rowCents / 100).toFixed(2),
+        ]
+          .map(escapeCsvCell)
+          .join(','),
+      );
+    });
   }
 
-  // UTF-8 BOM ensures Excel opens currency/text cleanly
   return '\uFEFF' + lines.join('\r\n');
 }
 
-export function buildBackupPayload(allData: AllRegistersData): BackupPayload {
-  const registers: Record<string, Record<string, DonorAmount[]>> = {};
-  for (let r = 1; r <= REGISTER_COUNT; r++) {
-    const regKey = String(r);
-    registers[regKey] = {};
-    for (let m = 0; m < MONTHS.length; m++) {
-      const monthKey = String(m);
-      registers[regKey][monthKey] = normalizeSheet(allData[r]?.[m]);
-    }
+export function buildBackupPayload(db: HopeDatabaseState): BackupPayload {
+  const allEntries: DonorEntry[] = [];
+  for (const reg of db.registers) {
+    const rows = (db.entriesByRegister[reg.id] || []).filter(
+      e => !isEntryBlank(e),
+    );
+    rows.forEach((row, idx) => {
+      allEntries.push({
+        id: row.id,
+        registerId: reg.id,
+        rowOrder: idx,
+        donorName: row.donorName,
+        amounts: normalizeAmounts(row.amounts),
+        updatedAt: row.updatedAt || Date.now(),
+      });
+    });
   }
+
   return {
     app: 'HOPE_FOUNDATION',
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: new Date().toISOString(),
-    registers,
+    registers: db.registers.map((r, idx) => ({
+      id: r.id,
+      name: r.name,
+      sortOrder: r.sortOrder ?? idx + 1,
+      updatedAt: r.updatedAt || Date.now(),
+    })),
+    entries: allEntries,
   };
 }
 
@@ -322,73 +445,128 @@ export function validateAndParseBackupJson(jsonText: string): BackupPreview {
   }
 
   const obj = parsed as Record<string, unknown>;
-  if (obj.app !== 'HOPE_FOUNDATION' || obj.schemaVersion !== 1) {
+  if (obj.app !== 'HOPE_FOUNDATION') {
     throw new Error('This file is not a valid HOPE FOUNDATION backup.');
   }
 
-  if (!obj.registers || typeof obj.registers !== 'object') {
-    throw new Error('Backup file is missing register records.');
+  // Support v2 dynamic schema (and gracefully reject unknown versions)
+  if (obj.schemaVersion !== 2) {
+    throw new Error('Unsupported backup schema version.');
   }
 
-  const rawRegisters = obj.registers as Record<string, unknown>;
-  const registers = createEmptyDatabase();
+  if (!Array.isArray(obj.registers) || obj.registers.length === 0) {
+    throw new Error('Backup file has no registers.');
+  }
 
-  let activeRegisters = 0;
-  let activeMonths = 0;
+  if (!Array.isArray(obj.entries)) {
+    throw new Error('Backup file is missing donor entries.');
+  }
+
+  const registers: RegisterRecord[] = [];
+  const regIds = new Set<number>();
+
+  for (let i = 0; i < obj.registers.length; i++) {
+    const rawReg = obj.registers[i] as Record<string, unknown>;
+    if (
+      !rawReg ||
+      typeof rawReg.id !== 'number' ||
+      !Number.isInteger(rawReg.id) ||
+      rawReg.id <= 0 ||
+      typeof rawReg.name !== 'string' ||
+      rawReg.name.trim() === ''
+    ) {
+      throw new Error(`Invalid register record at index ${i}.`);
+    }
+    if (!regIds.has(rawReg.id)) {
+      regIds.add(rawReg.id);
+      registers.push({
+        id: rawReg.id,
+        name: rawReg.name.trim(),
+        sortOrder:
+          typeof rawReg.sortOrder === 'number' ? rawReg.sortOrder : i + 1,
+        updatedAt:
+          typeof rawReg.updatedAt === 'number' ? rawReg.updatedAt : Date.now(),
+      });
+    }
+  }
+
+  const entriesByRegister: Record<number, DonorEntry[]> = {};
+  for (const reg of registers) {
+    entriesByRegister[reg.id] = [];
+  }
+
   let totalCents = 0;
+  let validEntryCount = 0;
 
-  for (let r = 1; r <= REGISTER_COUNT; r++) {
-    const rawReg = rawRegisters[String(r)];
-    if (rawReg === undefined) continue;
-    if (!rawReg || typeof rawReg !== 'object') {
-      throw new Error(`Corrupted data in Register ${r}.`);
+  for (let i = 0; i < obj.entries.length; i++) {
+    const rawEntry = obj.entries[i] as Record<string, unknown>;
+    if (
+      !rawEntry ||
+      typeof rawEntry.id !== 'string' ||
+      typeof rawEntry.registerId !== 'number' ||
+      !regIds.has(rawEntry.registerId) ||
+      !Array.isArray(rawEntry.amounts) ||
+      rawEntry.amounts.length !== MONTHS.length
+    ) {
+      throw new Error(`Corrupted donor entry at index ${i}.`);
     }
 
-    const regObj = rawReg as Record<string, unknown>;
-    let regHasData = false;
-
+    const amounts = createEmptyAmounts();
     for (let m = 0; m < MONTHS.length; m++) {
-      const rawMonth = regObj[String(m)];
-      if (rawMonth === undefined) continue;
-      if (!Array.isArray(rawMonth) || rawMonth.length !== DONOR_COUNT) {
+      const cell = rawEntry.amounts[m];
+      if (cell === null || cell === undefined) {
+        amounts[m] = null;
+      } else if (typeof cell === 'number' && Number.isFinite(cell) && cell >= 0) {
+        const rounded = Math.round(cell * 100) / 100;
+        amounts[m] = rounded;
+        totalCents += Math.round(rounded * 100);
+      } else {
         throw new Error(
-          `Corrupted monthly sheet in Register ${r}, ${MONTHS[m]}. Expected ${DONOR_COUNT} donor entries.`,
+          `Invalid amount for entry "${String(rawEntry.donorName || rawEntry.id)}" in ${MONTHS[m]}.`,
         );
       }
-
-      const validatedSheet = createBlankSheet();
-      for (let d = 0; d < DONOR_COUNT; d++) {
-        const cell = rawMonth[d];
-        if (cell === null || cell === undefined) {
-          validatedSheet[d] = null;
-        } else if (typeof cell === 'number' && Number.isFinite(cell) && cell >= 0) {
-          validatedSheet[d] = Math.round(cell * 100) / 100;
-        } else {
-          throw new Error(
-            `Invalid donor amount in Register ${r}, ${MONTHS[m]}, Donor ${d + 1}.`,
-          );
-        }
-      }
-
-      registers[r][m] = validatedSheet;
-      if (hasSheetData(validatedSheet)) {
-        regHasData = true;
-        activeMonths++;
-        totalCents += Math.round(calculateSheetTotal(validatedSheet) * 100);
-      }
     }
 
-    if (regHasData) {
-      activeRegisters++;
+    const donorName =
+      typeof rawEntry.donorName === 'string' ? rawEntry.donorName : '';
+
+    const normalized: DonorEntry = {
+      id: rawEntry.id,
+      registerId: rawEntry.registerId,
+      rowOrder:
+        typeof rawEntry.rowOrder === 'number'
+          ? rawEntry.rowOrder
+          : entriesByRegister[rawEntry.registerId].length,
+      donorName,
+      amounts,
+      updatedAt:
+        typeof rawEntry.updatedAt === 'number' ? rawEntry.updatedAt : Date.now(),
+    };
+
+    if (!isEntryBlank(normalized)) {
+      entriesByRegister[rawEntry.registerId].push(normalized);
+      validEntryCount++;
     }
+  }
+
+  for (const reg of registers) {
+    entriesByRegister[reg.id].sort((a, b) => a.rowOrder - b.rowOrder);
+    entriesByRegister[reg.id] = ensureTrailingEmptyRow(
+      entriesByRegister[reg.id],
+      reg.id,
+      true,
+    );
   }
 
   return {
-    exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : 'Unknown date',
-    activeRegisters,
-    activeMonths,
+    exportedAt:
+      typeof obj.exportedAt === 'string' ? obj.exportedAt : 'Unknown date',
+    registerCount: registers.length,
+    entryCount: validEntryCount,
     totalAmount: totalCents / 100,
-    registers,
+    database: {
+      registers,
+      entriesByRegister,
+    },
   };
 }
-

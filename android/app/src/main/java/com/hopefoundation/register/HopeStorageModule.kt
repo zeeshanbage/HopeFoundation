@@ -23,12 +23,11 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 
-private const val REGISTER_COUNT = 10
 private const val MONTH_COUNT = 12
-private const val DONOR_COUNT = 100
+private const val DEFAULT_REGISTER_COUNT = 4
 
 private class HopeDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "hope_foundation.db", null, 1) {
+    SQLiteOpenHelper(context, "hope_foundation.db", null, 2) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -36,32 +35,72 @@ private class HopeDatabaseHelper(context: Context) :
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        createTables(db)
+        seedDefaultRegistersIfEmpty(db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        createTables(db)
+        seedDefaultRegistersIfEmpty(db)
+    }
+
+    private fun createTables(db: SQLiteDatabase) {
         db.execSQL(
             """
-            CREATE TABLE IF NOT EXISTS donations (
-                register_id INTEGER NOT NULL,
-                month_index INTEGER NOT NULL,
-                donor_index INTEGER NOT NULL,
-                amount REAL NOT NULL,
+            CREATE TABLE IF NOT EXISTS registers (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
-                PRIMARY KEY (register_id, month_index, donor_index)
+                dirty INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         db.execSQL(
             """
-            CREATE TABLE IF NOT EXISTS sheet_meta (
+            CREATE TABLE IF NOT EXISTS donor_entries (
+                id TEXT PRIMARY KEY,
                 register_id INTEGER NOT NULL,
-                month_index INTEGER NOT NULL,
+                row_order INTEGER NOT NULL,
+                donor_name TEXT NOT NULL,
+                amounts_json TEXT NOT NULL,
                 updated_at INTEGER NOT NULL,
-                PRIMARY KEY (register_id, month_index)
+                dirty INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_donor_entries_reg_order
+            ON donor_entries (register_id, row_order)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS deleted_queue (
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                PRIMARY KEY (entity_type, entity_id)
             )
             """.trimIndent()
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future schema migrations go here without dropping existing data
+    private fun seedDefaultRegistersIfEmpty(db: SQLiteDatabase) {
+        db.rawQuery("SELECT COUNT(*) FROM registers", null).use { cursor ->
+            if (cursor.moveToFirst() && cursor.getInt(0) == 0) {
+                for (i in 1..DEFAULT_REGISTER_COUNT) {
+                    val cv = ContentValues().apply {
+                        put("id", i)
+                        put("name", "Register $i")
+                        put("sort_order", i)
+                        put("updated_at", 0L)
+                        put("dirty", 0)
+                    }
+                    db.insert("registers", null, cv)
+                }
+            }
+        }
     }
 }
 
@@ -173,320 +212,277 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
         return name
     }
 
-    private fun validateIndices(registerId: Int, monthIndex: Int, donorIndex: Int? = null) {
-        require(registerId in 1..REGISTER_COUNT) { "Invalid registerId: $registerId" }
-        require(monthIndex in 0 until MONTH_COUNT) { "Invalid monthIndex: $monthIndex" }
-        if (donorIndex != null) {
-            require(donorIndex in 0 until DONOR_COUNT) { "Invalid donorIndex: $donorIndex" }
+    private fun sanitizeAmountsArray(arr: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (m in 0 until MONTH_COUNT) {
+            if (m < arr.length() && !arr.isNull(m)) {
+                val amt = arr.optDouble(m, Double.NaN)
+                if (amt.isFinite() && amt >= 0.0) {
+                    out.put(amt)
+                } else {
+                    out.put(JSONObject.NULL)
+                }
+            } else {
+                out.put(JSONObject.NULL)
+            }
         }
+        return out
     }
 
     @ReactMethod
-    fun getAllData(promise: Promise) {
+    fun loadDatabase(promise: Promise) {
         ioExecutor.execute {
             try {
                 val db = dbHelper.readableDatabase
-                val matrix = Array(REGISTER_COUNT + 1) {
-                    Array(MONTH_COUNT) {
-                        arrayOfNulls<Double>(DONOR_COUNT)
-                    }
-                }
 
+                val regArr = Arguments.createArray()
                 db.rawQuery(
-                    "SELECT register_id, month_index, donor_index, amount FROM donations",
+                    "SELECT id, name, sort_order, updated_at, dirty FROM registers ORDER BY sort_order ASC, id ASC",
                     null
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
-                        val r = cursor.getInt(0)
-                        val m = cursor.getInt(1)
-                        val d = cursor.getInt(2)
-                        val amt = cursor.getDouble(3)
-                        if (r in 1..REGISTER_COUNT && m in 0 until MONTH_COUNT && d in 0 until DONOR_COUNT) {
-                            if (amt >= 0.0 && amt.isFinite()) {
-                                matrix[r][m][d] = amt
-                            }
+                        val map = Arguments.createMap().apply {
+                            putInt("id", cursor.getInt(0))
+                            putString("name", cursor.getString(1))
+                            putInt("sortOrder", cursor.getInt(2))
+                            putDouble("updatedAt", cursor.getLong(3).toDouble())
+                            putBoolean("dirty", cursor.getInt(4) == 1)
                         }
+                        regArr.pushMap(map)
                     }
                 }
 
-                val rootMap = Arguments.createMap()
-                for (r in 1..REGISTER_COUNT) {
-                    val regMap = Arguments.createMap()
-                    for (m in 0 until MONTH_COUNT) {
-                        val arr = Arguments.createArray()
-                        for (d in 0 until DONOR_COUNT) {
-                            val v = matrix[r][m][d]
-                            if (v == null) {
-                                arr.pushNull()
+                val entryArr = Arguments.createArray()
+                db.rawQuery(
+                    "SELECT id, register_id, row_order, donor_name, amounts_json, updated_at, dirty FROM donor_entries ORDER BY register_id ASC, row_order ASC",
+                    null
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val amountsJson = cursor.getString(4)
+                        val jsonArr = try { JSONArray(amountsJson) } catch (_: Exception) { JSONArray() }
+                        val amountsMap = Arguments.createArray()
+                        for (m in 0 until MONTH_COUNT) {
+                            if (m < jsonArr.length() && !jsonArr.isNull(m)) {
+                                val v = jsonArr.optDouble(m, Double.NaN)
+                                if (v.isFinite() && v >= 0.0) amountsMap.pushDouble(v) else amountsMap.pushNull()
                             } else {
-                                arr.pushDouble(v)
+                                amountsMap.pushNull()
                             }
                         }
-                        regMap.putArray(m.toString(), arr)
-                    }
-                    rootMap.putMap(r.toString(), regMap)
-                }
 
-                promise.resolve(rootMap)
-            } catch (e: Exception) {
-                promise.reject("DB_READ_ERROR", e.message, e)
-            }
-        }
-    }
-
-    @ReactMethod
-    fun setDonorAmount(
-        registerId: Int,
-        monthIndex: Int,
-        donorIndex: Int,
-        amount: Double,
-        isNull: Boolean,
-        promise: Promise
-    ) {
-        ioExecutor.execute {
-            try {
-                validateIndices(registerId, monthIndex, donorIndex)
-                if (!isNull && (!amount.isFinite() || amount < 0.0)) {
-                    throw IllegalArgumentException("Negative or invalid donation amount.")
-                }
-
-                val db = dbHelper.writableDatabase
-                val now = System.currentTimeMillis()
-                db.beginTransaction()
-                try {
-                    if (isNull) {
-                        db.delete(
-                            "donations",
-                            "register_id = ? AND month_index = ? AND donor_index = ?",
-                            arrayOf(registerId.toString(), monthIndex.toString(), donorIndex.toString())
-                        )
-                    } else {
-                        val cv = ContentValues().apply {
-                            put("register_id", registerId)
-                            put("month_index", monthIndex)
-                            put("donor_index", donorIndex)
-                            put("amount", amount)
-                            put("updated_at", now)
+                        val map = Arguments.createMap().apply {
+                            putString("id", cursor.getString(0))
+                            putInt("registerId", cursor.getInt(1))
+                            putInt("rowOrder", cursor.getInt(2))
+                            putString("donorName", cursor.getString(3))
+                            putArray("amounts", amountsMap)
+                            putDouble("updatedAt", cursor.getLong(5).toDouble())
+                            putBoolean("dirty", cursor.getInt(6) == 1)
                         }
-                        db.insertWithOnConflict("donations", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        entryArr.pushMap(map)
                     }
-
-                    val meta = ContentValues().apply {
-                        put("register_id", registerId)
-                        put("month_index", monthIndex)
-                        put("updated_at", now)
-                    }
-                    db.insertWithOnConflict("sheet_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE)
-                    db.setTransactionSuccessful()
-                } finally {
-                    db.endTransaction()
                 }
-                promise.resolve(true)
-            } catch (e: Exception) {
-                promise.reject("DB_WRITE_ERROR", e.message, e)
-            }
-        }
-    }
 
-    @ReactMethod
-    fun saveMonthSheet(
-        registerId: Int,
-        monthIndex: Int,
-        amountsJson: String,
-        promise: Promise
-    ) {
-        ioExecutor.execute {
-            try {
-                validateIndices(registerId, monthIndex)
-                val arr = JSONArray(amountsJson)
-                require(arr.length() == DONOR_COUNT) { "Expected $DONOR_COUNT donor entries." }
-
-                val db = dbHelper.writableDatabase
-                val now = System.currentTimeMillis()
-                db.beginTransaction()
-                try {
-                    db.delete(
-                        "donations",
-                        "register_id = ? AND month_index = ?",
-                        arrayOf(registerId.toString(), monthIndex.toString())
-                    )
-                    for (d in 0 until DONOR_COUNT) {
-                        if (!arr.isNull(d)) {
-                            val valNum = arr.getDouble(d)
-                            if (valNum.isFinite() && valNum >= 0.0) {
-                                val cv = ContentValues().apply {
-                                    put("register_id", registerId)
-                                    put("month_index", monthIndex)
-                                    put("donor_index", d)
-                                    put("amount", valNum)
-                                    put("updated_at", now)
-                                }
-                                db.insert("donations", null, cv)
-                            }
+                val deletedRegs = Arguments.createArray()
+                val deletedEntries = Arguments.createArray()
+                db.rawQuery("SELECT entity_type, entity_id FROM deleted_queue", null).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val type = cursor.getString(0)
+                        val entityId = cursor.getString(1)
+                        if (type == "register") {
+                            deletedRegs.pushString(entityId)
+                        } else if (type == "entry") {
+                            deletedEntries.pushString(entityId)
                         }
                     }
-                    val meta = ContentValues().apply {
-                        put("register_id", registerId)
-                        put("month_index", monthIndex)
-                        put("updated_at", now)
-                    }
-                    db.insertWithOnConflict("sheet_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE)
-                    db.setTransactionSuccessful()
-                } finally {
-                    db.endTransaction()
-                }
-                promise.resolve(true)
-            } catch (e: Exception) {
-                promise.reject("DB_SAVE_SHEET_ERROR", e.message, e)
-            }
-        }
-    }
-
-    @ReactMethod
-    fun copyForwardMonth(registerId: Int, fromMonthIndex: Int, promise: Promise) {
-        ioExecutor.execute {
-            try {
-                require(registerId in 1..REGISTER_COUNT) { "Invalid registerId: $registerId" }
-                require(fromMonthIndex in 0 until (MONTH_COUNT - 1)) {
-                    "Copy Forward is not allowed from December."
-                }
-                val toMonthIndex = fromMonthIndex + 1
-
-                val db = dbHelper.writableDatabase
-                val now = System.currentTimeMillis()
-                val copiedValues = arrayOfNulls<Double>(DONOR_COUNT)
-
-                db.beginTransaction()
-                try {
-                    db.rawQuery(
-                        "SELECT donor_index, amount FROM donations WHERE register_id = ? AND month_index = ?",
-                        arrayOf(registerId.toString(), fromMonthIndex.toString())
-                    ).use { cursor ->
-                        while (cursor.moveToNext()) {
-                            val d = cursor.getInt(0)
-                            val amt = cursor.getDouble(1)
-                            if (d in 0 until DONOR_COUNT && amt.isFinite() && amt >= 0.0) {
-                                copiedValues[d] = amt
-                            }
-                        }
-                    }
-
-                    db.delete(
-                        "donations",
-                        "register_id = ? AND month_index = ?",
-                        arrayOf(registerId.toString(), toMonthIndex.toString())
-                    )
-
-                    for (d in 0 until DONOR_COUNT) {
-                        val amt = copiedValues[d]
-                        if (amt != null) {
-                            val cv = ContentValues().apply {
-                                put("register_id", registerId)
-                                put("month_index", toMonthIndex)
-                                put("donor_index", d)
-                                put("amount", amt)
-                                put("updated_at", now)
-                            }
-                            db.insert("donations", null, cv)
-                        }
-                    }
-
-                    val meta = ContentValues().apply {
-                        put("register_id", registerId)
-                        put("month_index", toMonthIndex)
-                        put("updated_at", now)
-                    }
-                    db.insertWithOnConflict("sheet_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE)
-                    db.setTransactionSuccessful()
-                } finally {
-                    db.endTransaction()
                 }
 
-                val result = Arguments.createArray()
-                for (d in 0 until DONOR_COUNT) {
-                    val amt = copiedValues[d]
-                    if (amt == null) result.pushNull() else result.pushDouble(amt)
+                val result = Arguments.createMap().apply {
+                    putArray("registers", regArr)
+                    putArray("entries", entryArr)
+                    putArray("deletedRegisters", deletedRegs)
+                    putArray("deletedEntries", deletedEntries)
                 }
                 promise.resolve(result)
             } catch (e: Exception) {
-                promise.reject("DB_COPY_FORWARD_ERROR", e.message, e)
+                promise.reject("DB_LOAD_ERROR", e.message, e)
             }
         }
     }
 
     @ReactMethod
-    fun clearMonthSheet(registerId: Int, monthIndex: Int, promise: Promise) {
+    fun upsertRegister(
+        id: Int,
+        name: String,
+        sortOrder: Int,
+        updatedAt: Double,
+        dirty: Boolean,
+        promise: Promise
+    ) {
         ioExecutor.execute {
             try {
-                validateIndices(registerId, monthIndex)
+                require(id > 0) { "Invalid register id." }
+                val cleanName = name.trim()
+                require(cleanName.isNotEmpty()) { "Register name cannot be empty." }
+
                 val db = dbHelper.writableDatabase
-                val now = System.currentTimeMillis()
+                val cv = ContentValues().apply {
+                    put("id", id)
+                    put("name", cleanName)
+                    put("sort_order", sortOrder)
+                    put("updated_at", updatedAt.toLong())
+                    put("dirty", if (dirty) 1 else 0)
+                }
+                db.insertWithOnConflict("registers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("DB_UPSERT_REG_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun deleteRegister(id: Int, queueSync: Boolean, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val db = dbHelper.writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete(
-                        "donations",
-                        "register_id = ? AND month_index = ?",
-                        arrayOf(registerId.toString(), monthIndex.toString())
-                    )
-                    val meta = ContentValues().apply {
-                        put("register_id", registerId)
-                        put("month_index", monthIndex)
-                        put("updated_at", now)
+                    db.delete("donor_entries", "register_id = ?", arrayOf(id.toString()))
+                    db.delete("registers", "id = ?", arrayOf(id.toString()))
+                    if (queueSync) {
+                        val dq = ContentValues().apply {
+                            put("entity_type", "register")
+                            put("entity_id", id.toString())
+                        }
+                        db.insertWithOnConflict("deleted_queue", null, dq, SQLiteDatabase.CONFLICT_REPLACE)
                     }
-                    db.insertWithOnConflict("sheet_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE)
                     db.setTransactionSuccessful()
                 } finally {
                     db.endTransaction()
                 }
                 promise.resolve(true)
             } catch (e: Exception) {
-                promise.reject("DB_CLEAR_ERROR", e.message, e)
+                promise.reject("DB_DELETE_REG_ERROR", e.message, e)
             }
         }
     }
 
     @ReactMethod
-    fun restoreFullBackup(registersJson: String, promise: Promise) {
+    fun upsertEntry(
+        id: String,
+        registerId: Int,
+        rowOrder: Int,
+        donorName: String,
+        amountsJson: String,
+        updatedAt: Double,
+        dirty: Boolean,
+        promise: Promise
+    ) {
         ioExecutor.execute {
             try {
-                val root = JSONObject(registersJson)
+                require(id.isNotEmpty()) { "Entry id cannot be empty." }
+                val cleanAmounts = sanitizeAmountsArray(JSONArray(amountsJson))
                 val db = dbHelper.writableDatabase
-                val now = System.currentTimeMillis()
+                val cv = ContentValues().apply {
+                    put("id", id)
+                    put("register_id", registerId)
+                    put("row_order", rowOrder)
+                    put("donor_name", donorName)
+                    put("amounts_json", cleanAmounts.toString())
+                    put("updated_at", updatedAt.toLong())
+                    put("dirty", if (dirty) 1 else 0)
+                }
+                db.insertWithOnConflict("donor_entries", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("DB_UPSERT_ENTRY_ERROR", e.message, e)
+            }
+        }
+    }
 
+    @ReactMethod
+    fun deleteEntry(id: String, queueSync: Boolean, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val db = dbHelper.writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete("donations", null, null)
-                    db.delete("sheet_meta", null, null)
+                    db.delete("donor_entries", "id = ?", arrayOf(id))
+                    if (queueSync) {
+                        val dq = ContentValues().apply {
+                            put("entity_type", "entry")
+                            put("entity_id", id)
+                        }
+                        db.insertWithOnConflict("deleted_queue", null, dq, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("DB_DELETE_ENTRY_ERROR", e.message, e)
+            }
+        }
+    }
 
-                    for (r in 1..REGISTER_COUNT) {
-                        val regObj = root.optJSONObject(r.toString()) ?: continue
-                        for (m in 0 until MONTH_COUNT) {
-                            val monthArr = regObj.optJSONArray(m.toString()) ?: continue
-                            require(monthArr.length() == DONOR_COUNT) {
-                                "Invalid donor count in Register $r Month $m"
-                            }
-                            for (d in 0 until DONOR_COUNT) {
-                                if (!monthArr.isNull(d)) {
-                                    val amt = monthArr.getDouble(d)
-                                    require(amt.isFinite() && amt >= 0.0) {
-                                        "Invalid donor amount in Register $r Month $m Donor ${d + 1}"
-                                    }
-                                    val cv = ContentValues().apply {
-                                        put("register_id", r)
-                                        put("month_index", m)
-                                        put("donor_index", d)
-                                        put("amount", amt)
-                                        put("updated_at", now)
-                                    }
-                                    db.insert("donations", null, cv)
+    @ReactMethod
+    fun saveRegisterEntries(
+        registerId: Int,
+        entriesJson: String,
+        dirty: Boolean,
+        promise: Promise
+    ) {
+        ioExecutor.execute {
+            try {
+                val arr = JSONArray(entriesJson)
+                val db = dbHelper.writableDatabase
+                db.beginTransaction()
+                try {
+                    val existingIds = mutableSetOf<String>()
+                    db.rawQuery(
+                        "SELECT id FROM donor_entries WHERE register_id = ?",
+                        arrayOf(registerId.toString())
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            existingIds.add(cursor.getString(0))
+                        }
+                    }
+
+                    val nextIds = mutableSetOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val id = obj.getString("id")
+                        nextIds.add(id)
+                        val rowOrder = obj.getInt("rowOrder")
+                        val donorName = obj.optString("donorName", "")
+                        val cleanAmounts = sanitizeAmountsArray(obj.getJSONArray("amounts"))
+                        val updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+
+                        val cv = ContentValues().apply {
+                            put("id", id)
+                            put("register_id", registerId)
+                            put("row_order", rowOrder)
+                            put("donor_name", donorName)
+                            put("amounts_json", cleanAmounts.toString())
+                            put("updated_at", updatedAt)
+                            put("dirty", if (dirty) 1 else 0)
+                        }
+                        db.insertWithOnConflict("donor_entries", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+
+                    // Remove rows no longer present and queue them for cloud sync if dirty
+                    for (oldId in existingIds) {
+                        if (!nextIds.contains(oldId)) {
+                            db.delete("donor_entries", "id = ?", arrayOf(oldId))
+                            if (dirty) {
+                                val dq = ContentValues().apply {
+                                    put("entity_type", "entry")
+                                    put("entity_id", oldId)
                                 }
+                                db.insertWithOnConflict("deleted_queue", null, dq, SQLiteDatabase.CONFLICT_REPLACE)
                             }
-                            val meta = ContentValues().apply {
-                                put("register_id", r)
-                                put("month_index", m)
-                                put("updated_at", now)
-                            }
-                            db.insert("sheet_meta", null, meta)
                         }
                     }
 
@@ -496,7 +492,86 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
                 }
                 promise.resolve(true)
             } catch (e: Exception) {
-                promise.reject("DB_RESTORE_ERROR", e.message, e)
+                promise.reject("DB_SAVE_ENTRIES_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun replaceFullDatabase(
+        registersJson: String,
+        entriesJson: String,
+        dirty: Boolean,
+        promise: Promise
+    ) {
+        ioExecutor.execute {
+            try {
+                val regArr = JSONArray(registersJson)
+                val entryArr = JSONArray(entriesJson)
+                val db = dbHelper.writableDatabase
+                db.beginTransaction()
+                try {
+                    db.delete("donor_entries", null, null)
+                    db.delete("registers", null, null)
+                    db.delete("deleted_queue", null, null)
+
+                    for (i in 0 until regArr.length()) {
+                        val obj = regArr.getJSONObject(i)
+                        val cv = ContentValues().apply {
+                            put("id", obj.getInt("id"))
+                            put("name", obj.getString("name"))
+                            put("sort_order", obj.optInt("sortOrder", i + 1))
+                            put("updated_at", obj.optLong("updatedAt", System.currentTimeMillis()))
+                            put("dirty", if (dirty) 1 else 0)
+                        }
+                        db.insert("registers", null, cv)
+                    }
+
+                    for (i in 0 until entryArr.length()) {
+                        val obj = entryArr.getJSONObject(i)
+                        val cleanAmounts = sanitizeAmountsArray(obj.getJSONArray("amounts"))
+                        val cv = ContentValues().apply {
+                            put("id", obj.getString("id"))
+                            put("register_id", obj.getInt("registerId"))
+                            put("row_order", obj.getInt("rowOrder"))
+                            put("donor_name", obj.optString("donorName", ""))
+                            put("amounts_json", cleanAmounts.toString())
+                            put("updated_at", obj.optLong("updatedAt", System.currentTimeMillis()))
+                            put("dirty", if (dirty) 1 else 0)
+                        }
+                        db.insert("donor_entries", null, cv)
+                    }
+
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("DB_REPLACE_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun markSynced(promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val db = dbHelper.writableDatabase
+                db.beginTransaction()
+                try {
+                    val regCv = ContentValues().apply { put("dirty", 0) }
+                    db.update("registers", regCv, "dirty = 1", null)
+                    val entryCv = ContentValues().apply { put("dirty", 0) }
+                    db.update("donor_entries", entryCv, "dirty = 1", null)
+                    db.delete("deleted_queue", null, null)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("DB_MARK_SYNCED_ERROR", e.message, e)
             }
         }
     }
@@ -653,4 +728,3 @@ class HopeStoragePackage : ReactPackage {
         return emptyList()
     }
 }
-

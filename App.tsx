@@ -1,3 +1,4 @@
+import 'react-native-url-polyfill/auto';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   BackHandler,
@@ -9,12 +10,19 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { SplashScreen } from './src/components/SplashScreen';
-import { DashboardScreen } from './src/screens/DashboardScreen';
+import { DashboardScreen, SyncStatus } from './src/screens/DashboardScreen';
 import { MonthlyRegisterScreen } from './src/screens/MonthlyRegisterScreen';
-import { StorageService } from './src/services/StorageService';
+import { createEmptyRow, StorageService } from './src/services/StorageService';
 import { HopeColors } from './src/theme/theme';
-import { AllRegistersData, MonthlySheetData } from './src/types/donation';
-import { createEmptyDatabase } from './src/utils/donationUtils';
+import {
+  DonorEntry,
+  HopeDatabaseState,
+  RegisterRecord,
+} from './src/types/donation';
+import {
+  createDefaultDatabase,
+  getNextRegisterId,
+} from './src/utils/donationUtils';
 
 const SPLASH_MIN_DURATION_MS = 900;
 
@@ -25,18 +33,32 @@ interface AppProps {
 export default function App({ skipSplashDelayForTest = false }: AppProps) {
   const [isReady, setIsReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
-  const [allData, setAllData] = useState<AllRegistersData>(() =>
-    createEmptyDatabase(),
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+  const [database, setDatabase] = useState<HopeDatabaseState>(() =>
+    createDefaultDatabase(),
   );
   const [selectedRegisterId, setSelectedRegisterId] = useState<number | null>(
     null,
   );
 
+  const runCloudSync = useCallback(async () => {
+    setSyncStatus('syncing');
+    const res = await StorageService.syncWithSupabase();
+    if (res.synced) {
+      if (res.database) {
+        setDatabase(res.database);
+      }
+      setSyncStatus('synced');
+    } else {
+      setSyncStatus('offline');
+    }
+  }, []);
+
   const initializeApp = useCallback(async () => {
     setInitError(null);
     const startTime = Date.now();
     try {
-      const loaded = await StorageService.loadAllData();
+      const loaded = await StorageService.loadLocalDatabase();
       if (!skipSplashDelayForTest) {
         const elapsed = Date.now() - startTime;
         const remaining = SPLASH_MIN_DURATION_MS - elapsed;
@@ -44,8 +66,13 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
           await new Promise<void>(resolve => setTimeout(resolve, remaining));
         }
       }
-      setAllData(loaded);
+      setDatabase(loaded);
       setIsReady(true);
+
+      // Connect & sync with Supabase in background without blocking offline usage
+      if (!skipSplashDelayForTest) {
+        runCloudSync();
+      }
     } catch (err) {
       setInitError(
         err instanceof Error
@@ -54,7 +81,7 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
       );
       setIsReady(true);
     }
-  }, [skipSplashDelayForTest]);
+  }, [skipSplashDelayForTest, runCloudSync]);
 
   useEffect(() => {
     initializeApp();
@@ -76,22 +103,80 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
     return () => subscription.remove();
   }, [selectedRegisterId]);
 
-  const handleUpdateSheet = useCallback(
-    (registerId: number, monthIndex: number, nextSheet: MonthlySheetData) => {
-      setAllData(prev => ({
+  const handleAddRegister = useCallback((name: string) => {
+    const now = Date.now();
+    setDatabase(prev => {
+      const nextId = getNextRegisterId(prev.registers);
+      const nextReg: RegisterRecord = {
+        id: nextId,
+        name: name.trim(),
+        sortOrder: prev.registers.length + 1,
+        updatedAt: now,
+      };
+      StorageService.saveRegister(nextReg).catch(() => undefined);
+      return {
+        registers: [...prev.registers, nextReg],
+        entriesByRegister: {
+          ...prev.entriesByRegister,
+          [nextId]: [createEmptyRow(nextId, 0)],
+        },
+      };
+    });
+  }, []);
+
+  const handleRenameRegister = useCallback(
+    (registerId: number, newName: string) => {
+      const now = Date.now();
+      setDatabase(prev => {
+        const updatedRegs = prev.registers.map(reg => {
+          if (reg.id !== registerId) return reg;
+          const nextReg = { ...reg, name: newName.trim(), updatedAt: now };
+          StorageService.saveRegister(nextReg).catch(() => undefined);
+          return nextReg;
+        });
+        return { ...prev, registers: updatedRegs };
+      });
+    },
+    [],
+  );
+
+  const handleDeleteRegister = useCallback(
+    (registerId: number) => {
+      StorageService.deleteRegister(registerId).catch(() => undefined);
+      setDatabase(prev => {
+        const remainingRegs = prev.registers.filter(r => r.id !== registerId);
+        const nextEntries = { ...prev.entriesByRegister };
+        delete nextEntries[registerId];
+        return { registers: remainingRegs, entriesByRegister: nextEntries };
+      });
+      if (selectedRegisterId === registerId) {
+        setSelectedRegisterId(null);
+      }
+    },
+    [selectedRegisterId],
+  );
+
+  const handleUpdateEntries = useCallback(
+    (registerId: number, nextEntries: DonorEntry[]) => {
+      setDatabase(prev => ({
         ...prev,
-        [registerId]: {
-          ...prev[registerId],
-          [monthIndex]: nextSheet,
+        entriesByRegister: {
+          ...prev.entriesByRegister,
+          [registerId]: nextEntries,
         },
       }));
     },
     [],
   );
 
-  const handleDataRestored = useCallback((restoredData: AllRegistersData) => {
-    setAllData(restoredData);
+  const handleDataRestored = useCallback((restoredDb: HopeDatabaseState) => {
+    setDatabase(restoredDb);
   }, []);
+
+  const selectedRegister =
+    selectedRegisterId !== null
+      ? database.registers.find(r => r.id === selectedRegisterId) ?? null
+      : null;
 
   if (!isReady) {
     return (
@@ -122,17 +207,25 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
           </View>
         )}
 
-        {selectedRegisterId === null ? (
+        {selectedRegister === null ? (
           <DashboardScreen
-            allData={allData}
+            database={database}
+            syncStatus={syncStatus}
+            onManualSync={runCloudSync}
             onSelectRegister={setSelectedRegisterId}
+            onAddRegister={handleAddRegister}
+            onRenameRegister={handleRenameRegister}
+            onDeleteRegister={handleDeleteRegister}
             onDataRestored={handleDataRestored}
           />
         ) : (
           <MonthlyRegisterScreen
-            registerId={selectedRegisterId}
-            registerSheets={allData[selectedRegisterId] || {}}
-            onUpdateSheet={handleUpdateSheet}
+            register={selectedRegister}
+            allRegisters={database.registers}
+            entries={database.entriesByRegister[selectedRegister.id] || []}
+            onSwitchRegister={setSelectedRegisterId}
+            onRenameRegister={handleRenameRegister}
+            onUpdateEntries={handleUpdateEntries}
             onBackToDashboard={() => setSelectedRegisterId(null)}
           />
         )}
@@ -169,4 +262,3 @@ const styles = StyleSheet.create({
     color: HopeColors.primary,
   },
 });
-

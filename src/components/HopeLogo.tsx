@@ -1,81 +1,47 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import Icon from '@expo/vector-icons/MaterialCommunityIcons';
+import { Image, StyleSheet, View } from 'react-native';
 import { HopeColors } from '../theme/theme';
 
 interface HopeLogoProps {
   size?: 'small' | 'medium' | 'large';
 }
 
+const LOGO_SOURCE = require('../assets/hope-logo.png');
+
 export const HopeLogo: React.FC<HopeLogoProps> = ({ size = 'medium' }) => {
-  const boxSize = size === 'large' ? 88 : size === 'medium' ? 46 : 36;
-  const iconSize = size === 'large' ? 46 : size === 'medium' ? 24 : 20;
-  const radius = size === 'large' ? 22 : size === 'medium' ? 12 : 10;
+  const dim = size === 'large' ? 124 : size === 'medium' ? 48 : 36;
 
   return (
     <View
       style={[
-        styles.badge,
+        styles.wrapper,
         {
-          width: boxSize,
-          height: boxSize,
-          borderRadius: radius,
+          width: dim,
+          height: dim,
+          borderRadius: dim / 2,
         },
       ]}
       accessibilityLabel="HOPE FOUNDATION Logo">
-      <Icon name="hand-heart" size={iconSize} color={HopeColors.white} />
-      <View
-        style={[
-          styles.greenDot,
-          size === 'large' && styles.greenDotLarge,
-        ]}>
-        <Text style={[styles.dotPlus, size === 'large' && styles.dotPlusLarge]}>
-          +
-        </Text>
-      </View>
+      <Image
+        source={LOGO_SOURCE}
+        style={{
+          width: dim - 4,
+          height: dim - 4,
+          borderRadius: (dim - 4) / 2,
+        }}
+        resizeMode="cover"
+      />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  badge: {
-    backgroundColor: HopeColors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
+  wrapper: {
+    backgroundColor: HopeColors.white,
+    borderWidth: 1.5,
     borderColor: HopeColors.primaryBorder,
-    position: 'relative',
-  },
-  greenDot: {
-    position: 'absolute',
-    right: -3,
-    bottom: -3,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: HopeColors.green,
-    borderWidth: 2,
-    borderColor: HopeColors.white,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  greenDotLarge: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    right: -4,
-    bottom: -4,
-    borderWidth: 3,
-  },
-  dotPlus: {
-    color: HopeColors.white,
-    fontSize: 10,
-    fontWeight: '800',
-    lineHeight: 12,
-  },
-  dotPlusLarge: {
-    fontSize: 16,
-    lineHeight: 18,
+    overflow: 'hidden',
   },
 });
-

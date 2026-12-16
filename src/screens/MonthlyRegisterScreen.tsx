@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -11,168 +12,240 @@ import {
 } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { HopeLogo } from '../components/HopeLogo';
+import { RegisterEditorModal } from '../components/RegisterEditorModal';
 import { StorageService } from '../services/StorageService';
 import { HopeColors } from '../theme/theme';
 import {
-  DONOR_COUNT,
-  DONOR_EXPAND_STEP,
-  INITIAL_VISIBLE_DONORS,
+  DonorEntry,
+  ENTRIES_EXPAND_STEP,
+  INITIAL_VISIBLE_ENTRIES,
   MONTHS,
-  MonthlySheetData,
-  RegisterSheetsMap,
+  RegisterRecord,
+  SHORT_MONTHS,
 } from '../types/donation';
 import {
-  calculateHiddenColumnsTotal,
-  calculateSheetTotal,
-  countEnteredDonors,
-  createBlankSheet,
+  calculateAllMonthTotals,
+  calculateHiddenEntriesMonthTotal,
+  calculateMonthTotalForEntries,
+  calculateRegisterTotal,
+  ensureTrailingEmptyRow,
   formatAmountForInput,
   formatINR,
-  getNextVisibleDonorCount,
-  getRegisterName,
-  hasSheetData,
+  getNextVisibleEntryCount,
+  hasMonthDataInEntries,
+  isEntryBlank,
   parseAndValidateAmountInput,
 } from '../utils/donationUtils';
 
 interface MonthlyRegisterScreenProps {
-  registerId: number;
-  registerSheets: RegisterSheetsMap;
-  onUpdateSheet: (
-    registerId: number,
-    monthIndex: number,
-    nextSheet: MonthlySheetData,
-  ) => void;
+  register: RegisterRecord;
+  allRegisters: RegisterRecord[];
+  entries: DonorEntry[];
+  onSwitchRegister: (registerId: number) => void;
+  onRenameRegister: (registerId: number, newName: string) => void;
+  onUpdateEntries: (registerId: number, nextEntries: DonorEntry[]) => void;
   onBackToDashboard: () => void;
 }
 
+const MONTH_COL_WIDTH = 88;
+
 export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
-  registerId,
-  registerSheets,
-  onUpdateSheet,
+  register,
+  allRegisters,
+  entries,
+  onSwitchRegister,
+  onRenameRegister,
+  onUpdateEntries,
   onBackToDashboard,
 }) => {
   const [selectedMonthIndex, setSelectedMonthIndex] = useState<number>(0);
-  const [visibleDonors, setVisibleDonors] = useState<number>(
-    INITIAL_VISIBLE_DONORS,
+  const [visibleLimit, setVisibleLimit] = useState<number>(
+    INITIAL_VISIBLE_ENTRIES,
   );
-  const [inputTexts, setInputTexts] = useState<string[]>(() =>
-    Array(DONOR_COUNT).fill(''),
-  );
-  const [focusedDonor, setFocusedDonor] = useState<number | null>(null);
+  // Draft decimal input texts keyed by `${entry.id}_${monthIndex}`
+  const [amountDrafts, setAmountDrafts] = useState<Record<string, string>>({});
+  const [focusedCell, setFocusedCell] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
 
+  const [registerPickerVisible, setRegisterPickerVisible] = useState(false);
+  const [renameModalVisible, setRenameModalVisible] = useState(false);
   const [copyDialogVisible, setCopyDialogVisible] = useState(false);
   const [blankDialogVisible, setBlankDialogVisible] = useState(false);
 
   const horizontalScrollRef = useRef<ScrollView>(null);
-  const registerSheetsRef = useRef<RegisterSheetsMap>(registerSheets);
-  registerSheetsRef.current = registerSheets;
 
-  const currentSheet = useMemo<MonthlySheetData>(
-    () => registerSheets[selectedMonthIndex] || createBlankSheet(),
-    [registerSheets, selectedMonthIndex],
-  );
-
-  // Sync text inputs cleanly whenever register or selected month changes
+  // Reset pagination & drafts when switching register
   useEffect(() => {
-    const sheet =
-      registerSheetsRef.current[selectedMonthIndex] || createBlankSheet();
-    setInputTexts(sheet.map(formatAmountForInput));
-    setVisibleDonors(INITIAL_VISIBLE_DONORS);
-    setFocusedDonor(null);
+    setVisibleLimit(INITIAL_VISIBLE_ENTRIES);
+    setAmountDrafts({});
+    setFocusedCell(null);
+    setStatusBanner(null);
     horizontalScrollRef.current?.scrollTo({ x: 0, animated: false });
-  }, [registerId, selectedMonthIndex]);
+  }, [register.id]);
 
-  // Also sync text inputs if currentSheet is replaced externally (e.g. copy/blank/restore)
-  const syncInputTextsFromSheet = (sheet: MonthlySheetData) => {
-    setInputTexts(sheet.map(formatAmountForInput));
-  };
-
-  const monthTotal = useMemo(
-    () => calculateSheetTotal(currentSheet),
-    [currentSheet],
+  // Ensure there is always one trailing empty row ready for typing
+  const normalizedEntries = useMemo(
+    () => ensureTrailingEmptyRow(entries, register.id, false),
+    [entries, register.id],
   );
 
-  const hiddenTotal = useMemo(
-    () => calculateHiddenColumnsTotal(currentSheet, visibleDonors),
-    [currentSheet, visibleDonors],
+  // Separate non-blank saved entries from the trailing empty row
+  const savedEntries = useMemo(
+    () => normalizedEntries.filter(e => !isEntryBlank(e)),
+    [normalizedEntries],
   );
 
-  const enteredDonorsCount = useMemo(
-    () => countEnteredDonors(currentSheet),
-    [currentSheet],
+  const trailingEmptyRow = useMemo(() => {
+    const last = normalizedEntries[normalizedEntries.length - 1];
+    if (last && isEntryBlank(last)) {
+      return last;
+    }
+    return null;
+  }, [normalizedEntries]);
+
+  // Show up to visibleLimit saved entries, PLUS always keep the 1 empty row at bottom
+  const displayedRows = useMemo(() => {
+    const sliced = savedEntries.slice(0, visibleLimit);
+    return trailingEmptyRow ? [...sliced, trailingEmptyRow] : sliced;
+  }, [savedEntries, visibleLimit, trailingEmptyRow]);
+
+  const monthTotals = useMemo(
+    () => calculateAllMonthTotals(savedEntries),
+    [savedEntries],
+  );
+
+  const selectedMonthTotal = monthTotals[selectedMonthIndex] ?? 0;
+  const registerTotal = useMemo(
+    () => calculateRegisterTotal(savedEntries),
+    [savedEntries],
+  );
+
+  const hiddenEntriesTotal = useMemo(
+    () =>
+      calculateHiddenEntriesMonthTotal(
+        savedEntries,
+        selectedMonthIndex,
+        visibleLimit,
+      ),
+    [savedEntries, selectedMonthIndex, visibleLimit],
   );
 
   const isDecember = selectedMonthIndex === MONTHS.length - 1;
   const nextMonthName = !isDecember ? MONTHS[selectedMonthIndex + 1] : '';
-  const destinationSheet = !isDecember
-    ? registerSheets[selectedMonthIndex + 1] || createBlankSheet()
-    : createBlankSheet();
-  const destinationHasData = !isDecember && hasSheetData(destinationSheet);
+  const destinationHasData =
+    !isDecember && hasMonthDataInEntries(savedEntries, selectedMonthIndex + 1);
   const destinationTotal = !isDecember
-    ? calculateSheetTotal(destinationSheet)
+    ? calculateMonthTotalForEntries(savedEntries, selectedMonthIndex + 1)
     : 0;
 
-  const remainingHidden = DONOR_COUNT - visibleDonors;
-  const nextBatchSize = Math.min(DONOR_EXPAND_STEP, remainingHidden);
+  const remainingHiddenCount = Math.max(0, savedEntries.length - visibleLimit);
+  const nextBatchSize = Math.min(ENTRIES_EXPAND_STEP, remainingHiddenCount);
 
-  const handleAmountChange = (donorIndex: number, rawText: string) => {
+  const handleSelectMonth = (idx: number) => {
+    setStatusBanner(null);
+    setSelectedMonthIndex(idx);
+    // Scroll horizontal table smoothly toward selected month column
+    const targetX = Math.max(0, (idx - 1) * MONTH_COL_WIDTH);
+    horizontalScrollRef.current?.scrollTo({ x: targetX, animated: true });
+  };
+
+  const handleDonorNameChange = (entryId: string, nameText: string) => {
+    const now = Date.now();
+    const updated = normalizedEntries.map(row =>
+      row.id === entryId ? { ...row, donorName: nameText, updatedAt: now } : row,
+    );
+    const withTrailing = ensureTrailingEmptyRow(updated, register.id, false);
+    onUpdateEntries(register.id, withTrailing);
+
+    const targetRow = withTrailing.find(r => r.id === entryId);
+    if (targetRow) {
+      StorageService.saveEntry(targetRow).catch(() => undefined);
+    }
+  };
+
+  const handleDonorNameBlur = (entryId: string) => {
+    setFocusedCell(prev => (prev === `name_${entryId}` ? null : prev));
+    const pruned = ensureTrailingEmptyRow(normalizedEntries, register.id, true);
+    if (pruned.length !== normalizedEntries.length) {
+      onUpdateEntries(register.id, pruned);
+      StorageService.saveRegisterEntries(register.id, pruned).catch(
+        () => undefined,
+      );
+    }
+  };
+
+  const handleAmountChange = (
+    entryId: string,
+    monthIdx: number,
+    rawText: string,
+  ) => {
     const validation = parseAndValidateAmountInput(rawText);
     if (!validation.valid) {
       setStatusBanner({
         type: 'error',
-        text: `Donor ${donorIndex + 1}: ${validation.error}`,
+        text: `${SHORT_MONTHS[monthIdx]}: ${validation.error}`,
       });
       return;
     }
 
-    // Clear error banner on valid entry
     if (statusBanner?.type === 'error') {
       setStatusBanner(null);
     }
 
-    const updatedTexts = [...inputTexts];
-    updatedTexts[donorIndex] = validation.sanitizedText;
-    setInputTexts(updatedTexts);
+    const draftKey = `${entryId}_${monthIdx}`;
+    setAmountDrafts(prev => ({ ...prev, [draftKey]: validation.sanitizedText }));
 
-    const nextSheet = [...currentSheet];
-    nextSheet[donorIndex] = validation.value;
-    onUpdateSheet(registerId, selectedMonthIndex, nextSheet);
-
-    StorageService.setDonorAmount(
-      registerId,
-      selectedMonthIndex,
-      donorIndex,
-      validation.value,
-    ).catch(() => {
-      setStatusBanner({
-        type: 'error',
-        text: `Could not save Donor ${donorIndex + 1} to local storage.`,
-      });
+    const now = Date.now();
+    const updated = normalizedEntries.map(row => {
+      if (row.id !== entryId) return row;
+      const nextAmounts = [...row.amounts];
+      nextAmounts[monthIdx] = validation.value;
+      return { ...row, amounts: nextAmounts, updatedAt: now };
     });
-  };
 
-  const handleAmountBlur = (donorIndex: number) => {
-    setFocusedDonor(prev => (prev === donorIndex ? null : prev));
-    const currentVal = currentSheet[donorIndex];
-    const formatted = formatAmountForInput(currentVal);
-    if (inputTexts[donorIndex] !== formatted) {
-      const updatedTexts = [...inputTexts];
-      updatedTexts[donorIndex] = formatted;
-      setInputTexts(updatedTexts);
+    const withTrailing = ensureTrailingEmptyRow(updated, register.id, false);
+    onUpdateEntries(register.id, withTrailing);
+
+    const targetRow = withTrailing.find(r => r.id === entryId);
+    if (targetRow) {
+      StorageService.saveEntry(targetRow).catch(() => {
+        setStatusBanner({
+          type: 'error',
+          text: 'Could not save donation entry locally.',
+        });
+      });
     }
   };
 
-  const handleExpandColumns = () => {
-    setVisibleDonors(prev => getNextVisibleDonorCount(prev));
+  const handleAmountBlur = (entryId: string, monthIdx: number) => {
+    const draftKey = `${entryId}_${monthIdx}`;
+    setFocusedCell(prev => (prev === draftKey ? null : prev));
+    setAmountDrafts(prev => {
+      if (!(draftKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[draftKey];
+      return copy;
+    });
+
+    const pruned = ensureTrailingEmptyRow(normalizedEntries, register.id, true);
+    if (pruned.length !== normalizedEntries.length) {
+      onUpdateEntries(register.id, pruned);
+      StorageService.saveRegisterEntries(register.id, pruned).catch(
+        () => undefined,
+      );
+    }
   };
 
-  const handleCollapseColumns = () => {
-    setVisibleDonors(INITIAL_VISIBLE_DONORS);
-    horizontalScrollRef.current?.scrollTo({ x: 0, animated: true });
+  const handleExpandEntries = () => {
+    setVisibleLimit(prev => getNextVisibleEntryCount(prev, savedEntries.length));
+  };
+
+  const handleCollapseEntries = () => {
+    setVisibleLimit(INITIAL_VISIBLE_ENTRIES);
   };
 
   const handleCopyForwardPress = () => {
@@ -189,20 +262,20 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
   const confirmCopyForward = async () => {
     setCopyDialogVisible(false);
     if (isDecember) return;
+    const targetMonth = selectedMonthIndex + 1;
 
-    const targetMonthIndex = selectedMonthIndex + 1;
     try {
-      const copiedSheet = await StorageService.copyForwardMonth(
-        registerId,
+      const nextEntries = await StorageService.copyForwardMonth(
+        register.id,
         selectedMonthIndex,
+        normalizedEntries,
       );
-      onUpdateSheet(registerId, targetMonthIndex, copiedSheet);
-      setSelectedMonthIndex(targetMonthIndex);
-      setInputTexts(copiedSheet.map(formatAmountForInput));
-      setVisibleDonors(INITIAL_VISIBLE_DONORS);
+      setAmountDrafts({});
+      onUpdateEntries(register.id, nextEntries);
+      handleSelectMonth(targetMonth);
       setStatusBanner({
         type: 'success',
-        text: `Copied all 100 donor amounts from ${MONTHS[selectedMonthIndex]} to ${MONTHS[targetMonthIndex]}.`,
+        text: `Copied ${MONTHS[selectedMonthIndex]} amounts to ${MONTHS[targetMonth]} across all entries.`,
       });
     } catch (err) {
       setStatusBanner({
@@ -218,13 +291,16 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
   const confirmNewBlankSheet = async () => {
     setBlankDialogVisible(false);
     try {
-      await StorageService.clearMonthSheet(registerId, selectedMonthIndex);
-      const blank = createBlankSheet();
-      onUpdateSheet(registerId, selectedMonthIndex, blank);
-      syncInputTextsFromSheet(blank);
+      const nextEntries = await StorageService.clearMonthEntries(
+        register.id,
+        selectedMonthIndex,
+        normalizedEntries,
+      );
+      setAmountDrafts({});
+      onUpdateEntries(register.id, nextEntries);
       setStatusBanner({
         type: 'success',
-        text: `Cleared ${MONTHS[selectedMonthIndex]} in ${getRegisterName(registerId)}. Total is now ₹0.`,
+        text: `Cleared ${MONTHS[selectedMonthIndex]} in ${register.name}. Total is now ₹0.`,
       });
     } catch {
       setStatusBanner({
@@ -239,43 +315,40 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
     onBackToDashboard();
   };
 
-  const visibleDonorIndices = useMemo(() => {
-    const arr: number[] = [];
-    for (let i = 0; i < visibleDonors; i++) {
-      arr.push(i);
-    }
-    return arr;
-  }, [visibleDonors]);
-
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       testID="monthly-register-screen">
-      {/* 1. Back navigation + 2. Register name */}
+      {/* Top Bar with Back, Logo, and Register Switcher */}
       <View style={styles.topBar}>
         <TouchableOpacity
           style={styles.backBtn}
           onPress={handleBackPress}
           activeOpacity={0.75}
           testID="back-to-dashboard-btn">
-          <Icon name="arrow-left" size={20} color={HopeColors.primary} />
+          <Icon name="arrow-left" size={18} color={HopeColors.primary} />
           <Text style={styles.backText}>Registers</Text>
         </TouchableOpacity>
 
-        <View style={styles.titleWrap}>
-          <Text style={styles.registerTitle} testID="register-title">
-            {getRegisterName(registerId)}
-          </Text>
-          <Text style={styles.registerSubtitle}>HOPE FOUNDATION</Text>
+        <View style={styles.brandCenter}>
+          <HopeLogo size="small" />
+          <Text style={styles.brandLabel}>HOPE FOUNDATION</Text>
         </View>
 
-        <View style={styles.monthBadge}>
-          <Text style={styles.monthBadgeText}>{MONTHS[selectedMonthIndex]}</Text>
-        </View>
+        <TouchableOpacity
+          style={styles.registerDropdownBtn}
+          onPress={() => setRegisterPickerVisible(true)}
+          activeOpacity={0.8}
+          testID="register-title">
+          <Text style={styles.registerDropdownText} numberOfLines={1}>
+            {register.name}
+          </Text>
+          <Icon name="chevron-down" size={16} color={HopeColors.white} />
+        </TouchableOpacity>
       </View>
 
-      {/* 3. Month Selector (12 independent monthly sheets) */}
+      {/* Month Selector */}
       <View style={styles.monthSelectorWrap}>
         <ScrollView
           horizontal
@@ -283,17 +356,12 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
           contentContainerStyle={styles.monthSelectorContent}>
           {MONTHS.map((month, idx) => {
             const active = idx === selectedMonthIndex;
-            const sheetHasData = hasSheetData(
-              registerSheets[idx] || createBlankSheet(),
-            );
+            const hasData = hasMonthDataInEntries(savedEntries, idx);
             return (
               <TouchableOpacity
                 key={month}
                 style={[styles.monthPill, active && styles.monthPillActive]}
-                onPress={() => {
-                  setStatusBanner(null);
-                  setSelectedMonthIndex(idx);
-                }}
+                onPress={() => handleSelectMonth(idx)}
                 activeOpacity={0.75}
                 testID={`month-tab-${idx}`}>
                 <Text
@@ -303,7 +371,7 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
                   ]}>
                   {month}
                 </Text>
-                {sheetHasData && (
+                {hasData && (
                   <View
                     style={[
                       styles.monthDataDot,
@@ -321,7 +389,6 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
         style={styles.mainScroll}
         contentContainerStyle={styles.mainScrollContent}
         keyboardShouldPersistTaps="handled">
-        {/* Validation / Status Banner */}
         {statusBanner && (
           <View
             style={[
@@ -362,150 +429,253 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
           </View>
         )}
 
-        {/* 5. TOTAL ROW — Positioned ABOVE the table and ABOVE the "+" button */}
+        {/* TOTAL ROW — Above Table and Above Next/Expand Button */}
         <View style={styles.totalRowCard} testID="total-row">
           <View style={styles.totalRowLeft}>
             <Text style={styles.totalRowTitle}>
               TOTAL — {MONTHS[selectedMonthIndex]}
             </Text>
             <Text style={styles.totalRowSub}>
-              All {DONOR_COUNT} Donors • {enteredDonorsCount} entered
+              {savedEntries.length} Donors • Year Total: {formatINR(registerTotal)}
             </Text>
-            {hiddenTotal > 0 && (
+            {hiddenEntriesTotal > 0 && (
               <Text style={styles.hiddenSumNote} testID="hidden-total-note">
-                Includes {formatINR(hiddenTotal)} from hidden columns (
-                {visibleDonors + 1}–{DONOR_COUNT})
+                Includes {formatINR(hiddenEntriesTotal)} from hidden entries
               </Text>
             )}
           </View>
           <View style={styles.totalAmountBox}>
             <Text style={styles.totalAmountText} testID="total-amount-text">
-              {formatINR(monthTotal)}
+              {formatINR(selectedMonthTotal)}
             </Text>
           </View>
         </View>
 
-        {/* 4. Donation Table: Sticky Serial Number column + Horizontally Scrollable Donor Columns */}
+        {/* Dynamic Spreadsheet Table: Sticky Sr.No + Donor Name | Scrollable Jan..Dec */}
         <View style={styles.tableCard}>
           <View style={styles.tableMetaBar}>
             <Text style={styles.tableMetaText}>
-              Showing Donors 1–{visibleDonors} of {DONOR_COUNT}
+              {savedEntries.length === 0
+                ? 'Type in Row 1 — new row adds automatically'
+                : `Showing ${Math.min(visibleLimit, savedEntries.length)} of ${savedEntries.length} Entries (+ blank row)`}
             </Text>
-            <Text style={styles.tableScrollHint}>Swipe table left/right →</Text>
+            <TouchableOpacity
+              onPress={() => setRenameModalVisible(true)}
+              style={styles.inlineRenameBtn}>
+              <Icon name="pencil-outline" size={13} color={HopeColors.primary} />
+              <Text style={styles.inlineRenameText}>Rename</Text>
+            </TouchableOpacity>
           </View>
 
           <View style={styles.tableContainer}>
-            {/* Fixed Serial Number Column */}
-            <View style={styles.serialColumn}>
-              <View style={[styles.headerCell, styles.serialHeaderCell]}>
-                <Text style={styles.headerText}>S.No.</Text>
+            {/* Fixed Left Columns: Sr.No + Donor Name */}
+            <View style={styles.fixedLeftCols}>
+              <View style={styles.fixedHeaderRow}>
+                <View style={[styles.headerCell, styles.srCol]}>
+                  <Text style={styles.headerText}>Sr.No</Text>
+                </View>
+                <View style={[styles.headerCell, styles.nameCol]}>
+                  <Text style={styles.headerText}>Donor Name</Text>
+                </View>
               </View>
-              <View style={[styles.dataCell, styles.serialDataCell]}>
-                <Text style={styles.serialValueText}>1</Text>
+
+              {displayedRows.map((entry, idx) => {
+                const isTrailing = isEntryBlank(entry);
+                const rowSrNo = isTrailing ? savedEntries.length + 1 : idx + 1;
+                const nameFocusKey = `name_${entry.id}`;
+                return (
+                  <View
+                    key={entry.id}
+                    style={[
+                      styles.fixedDataRow,
+                      isTrailing && styles.trailingBlankRow,
+                    ]}>
+                    <View style={[styles.dataCell, styles.srCol]}>
+                      <Text
+                        style={[
+                          styles.srText,
+                          isTrailing && styles.srTextMuted,
+                        ]}>
+                        {rowSrNo}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.dataCell,
+                        styles.nameCol,
+                        focusedCell === nameFocusKey && styles.cellFocused,
+                      ]}>
+                      <TextInput
+                        style={styles.nameInput}
+                        value={entry.donorName}
+                        onChangeText={txt => handleDonorNameChange(entry.id, txt)}
+                        onFocus={() => setFocusedCell(nameFocusKey)}
+                        onBlur={() => handleDonorNameBlur(entry.id)}
+                        placeholder={
+                          isTrailing ? 'New donor name...' : 'Donor name'
+                        }
+                        placeholderTextColor={HopeColors.disabledText}
+                        testID={`donor-name-input-${rowSrNo}`}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+
+              {/* Table Footer Total Label */}
+              <View style={styles.tableFooterRow}>
+                <View style={[styles.footerCell, styles.srCol, styles.footerNoBorder]} />
+                <View style={[styles.footerCell, styles.nameCol]}>
+                  <Text style={styles.footerTotalLabel}>Total</Text>
+                </View>
               </View>
             </View>
 
-            {/* Horizontally Scrollable Donor Columns */}
+            {/* Horizontally Scrollable 12 Months (Jan..Dec) */}
             <ScrollView
               ref={horizontalScrollRef}
               horizontal
               showsHorizontalScrollIndicator={true}
               keyboardShouldPersistTaps="handled"
-              testID="donors-horizontal-scroll">
+              testID="months-horizontal-scroll">
               <View>
                 {/* Header Row */}
-                <View style={styles.donorRow}>
-                  {visibleDonorIndices.map(donorIndex => (
-                    <View
-                      key={`hdr-${donorIndex}`}
+                <View style={styles.monthHeaderRow}>
+                  {SHORT_MONTHS.map((mName, mIdx) => (
+                    <TouchableOpacity
+                      key={mName}
+                      onPress={() => handleSelectMonth(mIdx)}
                       style={[
                         styles.headerCell,
-                        styles.donorCellWidth,
-                        focusedDonor === donorIndex && styles.headerCellFocused,
+                        styles.monthCol,
+                        mIdx === selectedMonthIndex && styles.headerCellActive,
                       ]}>
-                      <Text style={styles.headerText}>
-                        Donor {donorIndex + 1}
-                      </Text>
-                    </View>
+                      <Text style={styles.headerText}>{mName} (₹)</Text>
+                    </TouchableOpacity>
                   ))}
                 </View>
 
-                {/* Data Input Row */}
-                <View style={styles.donorRow}>
-                  {visibleDonorIndices.map(donorIndex => {
-                    const hasVal =
-                      currentSheet[donorIndex] !== null &&
-                      currentSheet[donorIndex] !== undefined;
-                    const isFocused = focusedDonor === donorIndex;
-                    return (
-                      <View
-                        key={`cell-${donorIndex}`}
-                        style={[
-                          styles.dataCell,
-                          styles.donorCellWidth,
-                          hasVal && styles.dataCellFilled,
-                          isFocused && styles.dataCellFocused,
-                        ]}>
-                        <TextInput
-                          style={styles.amountInput}
-                          value={inputTexts[donorIndex] ?? ''}
-                          onChangeText={text =>
-                            handleAmountChange(donorIndex, text)
-                          }
-                          onFocus={() => setFocusedDonor(donorIndex)}
-                          onBlur={() => handleAmountBlur(donorIndex)}
-                          keyboardType="decimal-pad"
-                          placeholder="0"
-                          placeholderTextColor={HopeColors.disabledText}
-                          returnKeyType="done"
-                          selectTextOnFocus
-                          accessibilityLabel={`Donor ${donorIndex + 1} amount`}
-                          testID={`donor-input-${donorIndex + 1}`}
-                        />
-                      </View>
-                    );
-                  })}
+                {/* Data Rows */}
+                {displayedRows.map((entry, idx) => {
+                  const isTrailing = isEntryBlank(entry);
+                  const rowSrNo = isTrailing ? savedEntries.length + 1 : idx + 1;
+                  return (
+                    <View
+                      key={`m_${entry.id}`}
+                      style={[
+                        styles.monthDataRow,
+                        isTrailing && styles.trailingBlankRow,
+                      ]}>
+                      {SHORT_MONTHS.map((_, mIdx) => {
+                        const draftKey = `${entry.id}_${mIdx}`;
+                        const val = entry.amounts[mIdx];
+                        const displayVal =
+                          draftKey in amountDrafts
+                            ? amountDrafts[draftKey]
+                            : formatAmountForInput(val);
+                        const isSelectedCol = mIdx === selectedMonthIndex;
+                        const isFocused = focusedCell === draftKey;
+
+                        return (
+                          <View
+                            key={draftKey}
+                            style={[
+                              styles.dataCell,
+                              styles.monthCol,
+                              isSelectedCol && styles.selectedMonthCell,
+                              val !== null && styles.filledAmountCell,
+                              isFocused && styles.cellFocused,
+                            ]}>
+                            <TextInput
+                              style={styles.amountInput}
+                              value={displayVal}
+                              onChangeText={txt =>
+                                handleAmountChange(entry.id, mIdx, txt)
+                              }
+                              onFocus={() => setFocusedCell(draftKey)}
+                              onBlur={() => handleAmountBlur(entry.id, mIdx)}
+                              keyboardType="decimal-pad"
+                              placeholder="0"
+                              placeholderTextColor={HopeColors.disabledText}
+                              selectTextOnFocus
+                              testID={`amount-input-${rowSrNo}-${mIdx}`}
+                            />
+                          </View>
+                        );
+                      })}
+                    </View>
+                  );
+                })}
+
+                {/* Per-Month Totals Footer Row */}
+                <View style={styles.tableFooterRow}>
+                  {monthTotals.map((total, mIdx) => (
+                    <View
+                      key={`tot_${mIdx}`}
+                      style={[
+                        styles.footerCell,
+                        styles.monthCol,
+                        mIdx === selectedMonthIndex &&
+                          styles.footerCellHighlighted,
+                      ]}>
+                      <Text
+                        style={styles.footerTotalAmount}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit>
+                        {formatINR(total)}
+                      </Text>
+                    </View>
+                  ))}
                 </View>
               </View>
             </ScrollView>
           </View>
         </View>
 
-        {/* 6. "+" Button to reveal more donor columns (below TOTAL row & table) */}
-        <View style={styles.expandRow}>
-          {visibleDonors < DONOR_COUNT ? (
-            <TouchableOpacity
-              style={styles.expandBtn}
-              onPress={handleExpandColumns}
-              activeOpacity={0.8}
-              testID="expand-columns-btn">
-              <Icon name="plus-circle-outline" size={22} color={HopeColors.white} />
-              <Text style={styles.expandBtnText}>
-                + Show Next {nextBatchSize} Donors ({visibleDonors}/{DONOR_COUNT})
-              </Text>
-            </TouchableOpacity>
-          ) : (
-            <View style={styles.allVisibleBadge} testID="all-donors-visible-badge">
-              <Icon name="check-decagram-outline" size={18} color={HopeColors.green} />
-              <Text style={styles.allVisibleText}>
-                All {DONOR_COUNT} Donor Columns Visible
-              </Text>
-            </View>
-          )}
+        {/* Expand / Next Entries Bar (when > 30 saved entries) */}
+        {(remainingHiddenCount > 0 || visibleLimit > INITIAL_VISIBLE_ENTRIES) && (
+          <View style={styles.expandRow}>
+            {remainingHiddenCount > 0 ? (
+              <TouchableOpacity
+                style={styles.expandBtn}
+                onPress={handleExpandEntries}
+                activeOpacity={0.8}
+                testID="expand-entries-btn">
+                <Icon
+                  name="plus-circle-outline"
+                  size={20}
+                  color={HopeColors.white}
+                />
+                <Text style={styles.expandBtnText}>
+                  Next {nextBatchSize} Entries ({visibleLimit}/
+                  {savedEntries.length})
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.allVisibleBadge}>
+                <Icon
+                  name="check-decagram-outline"
+                  size={18}
+                  color={HopeColors.green}
+                />
+                <Text style={styles.allVisibleText}>
+                  Showing All {savedEntries.length} Entries
+                </Text>
+              </View>
+            )}
 
-          {visibleDonors > INITIAL_VISIBLE_DONORS && (
-            <TouchableOpacity
-              style={styles.collapseBtn}
-              onPress={handleCollapseColumns}
-              activeOpacity={0.75}
-              testID="collapse-columns-btn">
-              <Icon name="minus-circle-outline" size={18} color={HopeColors.primary} />
-              <Text style={styles.collapseBtnText}>Show 30</Text>
-            </TouchableOpacity>
-          )}
-        </View>
+            {visibleLimit > INITIAL_VISIBLE_ENTRIES && (
+              <TouchableOpacity
+                style={styles.collapseBtn}
+                onPress={handleCollapseEntries}
+                testID="collapse-entries-btn">
+                <Text style={styles.collapseBtnText}>Show 30</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
 
-        {/* 7. Copy Forward & 8. New Blank Sheet */}
+        {/* Action Buttons (Copy Forward & New Blank Sheet — NO Print Button) */}
         <View style={styles.sheetActionsRow}>
           <TouchableOpacity
             style={[
@@ -549,16 +719,68 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
               color={HopeColors.error}
             />
             <View>
-              <Text style={styles.blankSheetTitle}>New Blank Sheet</Text>
+              <Text style={styles.blankSheetTitle}>New Sheet</Text>
               <Text style={styles.blankSheetSub}>
-                Clear {MONTHS[selectedMonthIndex]}
+                Clear {SHORT_MONTHS[selectedMonthIndex]}
               </Text>
             </View>
           </TouchableOpacity>
         </View>
       </ScrollView>
 
-      {/* Copy Forward Confirmation Dialog */}
+      {/* Register Switcher Modal */}
+      <Modal
+        visible={registerPickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRegisterPickerVisible(false)}>
+        <TouchableOpacity
+          style={styles.pickerOverlay}
+          activeOpacity={1}
+          onPress={() => setRegisterPickerVisible(false)}>
+          <View style={styles.pickerCard}>
+            <Text style={styles.pickerTitle}>Switch Register</Text>
+            {allRegisters.map(r => {
+              const active = r.id === register.id;
+              return (
+                <TouchableOpacity
+                  key={r.id}
+                  style={[
+                    styles.pickerItem,
+                    active && styles.pickerItemActive,
+                  ]}
+                  onPress={() => {
+                    setRegisterPickerVisible(false);
+                    if (!active) onSwitchRegister(r.id);
+                  }}>
+                  <Text
+                    style={[
+                      styles.pickerItemText,
+                      active && styles.pickerItemTextActive,
+                    ]}>
+                    {r.name}
+                  </Text>
+                  {active && (
+                    <Icon name="check" size={18} color={HopeColors.primary} />
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
+      <RegisterEditorModal
+        visible={renameModalVisible}
+        mode="rename"
+        initialName={register.name}
+        onSave={newName => {
+          setRenameModalVisible(false);
+          onRenameRegister(register.id, newName);
+        }}
+        onCancel={() => setRenameModalVisible(false)}
+      />
+
       <ConfirmDialog
         visible={copyDialogVisible}
         title={
@@ -570,23 +792,22 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
         confirmLabel={destinationHasData ? 'Replace & Copy' : 'Copy Forward'}
         message={
           destinationHasData
-            ? `WARNING: ${nextMonthName} in ${getRegisterName(registerId)} already contains donation records (Current Total: ${formatINR(destinationTotal)}).\n\nCopying forward from ${MONTHS[selectedMonthIndex]} will replace all 100 donor values in ${nextMonthName} (including hidden columns). Continue?`
-            : `Copy all 100 donor amounts (including hidden columns) from ${MONTHS[selectedMonthIndex]} to ${nextMonthName} in ${getRegisterName(registerId)}?`
+            ? `WARNING: ${nextMonthName} in ${register.name} already contains donation records (Current Total: ${formatINR(destinationTotal)}).\n\nCopying forward from ${MONTHS[selectedMonthIndex]} will replace all entries for ${nextMonthName}. Continue?`
+            : `Copy all donor amounts from ${MONTHS[selectedMonthIndex]} to ${nextMonthName} in ${register.name}?`
         }
         onConfirm={confirmCopyForward}
         onCancel={() => setCopyDialogVisible(false)}
       />
 
-      {/* New Blank Sheet Confirmation Dialog */}
       <ConfirmDialog
         visible={blankDialogVisible}
-        title="Create New Blank Sheet?"
+        title="Clear Monthly Sheet?"
         tone="danger"
         confirmLabel="Clear Sheet"
         message={
-          hasSheetData(currentSheet)
-            ? `Are you sure you want to clear all 100 donor entries for ${MONTHS[selectedMonthIndex]} in ${getRegisterName(registerId)} (Total: ${formatINR(monthTotal)})?\n\nOther months and registers will NOT be affected.`
-            : `Reset ${MONTHS[selectedMonthIndex]} in ${getRegisterName(registerId)} to 100 empty donor entries?`
+          hasMonthDataInEntries(savedEntries, selectedMonthIndex)
+            ? `Clear all donation amounts for ${MONTHS[selectedMonthIndex]} in ${register.name} (Total: ${formatINR(selectedMonthTotal)})?\n\nOther months and registers will NOT be affected.`
+            : `Reset ${MONTHS[selectedMonthIndex]} in ${register.name} to ₹0?`
         }
         onConfirm={confirmNewBlankSheet}
         onCancel={() => setBlankDialogVisible(false)}
@@ -602,8 +823,8 @@ const styles = StyleSheet.create({
   },
   topBar: {
     backgroundColor: HopeColors.surface,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: HopeColors.border,
     flexDirection: 'row',
@@ -614,46 +835,43 @@ const styles = StyleSheet.create({
   backBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 4,
     backgroundColor: HopeColors.primarySoft,
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: HopeColors.primaryBorder,
   },
   backText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
     color: HopeColors.primary,
   },
-  titleWrap: {
-    flex: 1,
+  brandCenter: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
   },
-  registerTitle: {
-    fontSize: 17,
+  brandLabel: {
+    fontSize: 12,
     fontWeight: '800',
-    color: HopeColors.textPrimary,
+    color: HopeColors.primary,
   },
-  registerSubtitle: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: HopeColors.primaryLight,
-    letterSpacing: 0.6,
-  },
-  monthBadge: {
-    backgroundColor: HopeColors.greenSoft,
-    borderWidth: 1,
-    borderColor: HopeColors.greenBorder,
+  registerDropdownBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: HopeColors.primary,
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
+    paddingVertical: 7,
+    borderRadius: 10,
+    maxWidth: 125,
   },
-  monthBadgeText: {
+  registerDropdownText: {
     fontSize: 12,
     fontWeight: '700',
-    color: HopeColors.greenDark,
+    color: HopeColors.white,
   },
   monthSelectorWrap: {
     backgroundColor: HopeColors.surface,
@@ -662,15 +880,15 @@ const styles = StyleSheet.create({
   },
   monthSelectorContent: {
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 9,
     gap: 8,
   },
   monthPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
     borderRadius: 20,
     backgroundColor: HopeColors.surfaceMuted,
     borderWidth: 1,
@@ -681,7 +899,7 @@ const styles = StyleSheet.create({
     borderColor: HopeColors.primary,
   },
   monthPillText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
     color: HopeColors.textSecondary,
   },
@@ -702,15 +920,15 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   mainScrollContent: {
-    padding: 14,
+    padding: 12,
     paddingBottom: 28,
-    gap: 14,
+    gap: 12,
   },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    padding: 12,
+    padding: 11,
     borderRadius: 10,
     borderWidth: 1,
   },
@@ -724,7 +942,7 @@ const styles = StyleSheet.create({
   },
   bannerText: {
     flex: 1,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
   totalRowCard: {
@@ -732,7 +950,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: HopeColors.greenBorder,
-    padding: 14,
+    padding: 13,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -745,7 +963,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
     color: HopeColors.greenDark,
-    letterSpacing: 0.3,
   },
   totalRowSub: {
     fontSize: 12,
@@ -757,20 +974,20 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: HopeColors.primary,
-    marginTop: 4,
+    marginTop: 3,
   },
   totalAmountBox: {
     backgroundColor: HopeColors.white,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 9,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: HopeColors.greenBorder,
-    minWidth: 108,
+    minWidth: 100,
     alignItems: 'flex-end',
   },
   totalAmountText: {
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: '800',
     color: HopeColors.greenDark,
   },
@@ -792,42 +1009,70 @@ const styles = StyleSheet.create({
     borderBottomColor: HopeColors.border,
   },
   tableMetaText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
     color: HopeColors.primary,
+    flex: 1,
   },
-  tableScrollHint: {
+  inlineRenameBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: HopeColors.white,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: HopeColors.primaryBorder,
+  },
+  inlineRenameText: {
     fontSize: 11,
-    fontWeight: '600',
-    color: HopeColors.textMuted,
+    fontWeight: '700',
+    color: HopeColors.primary,
   },
   tableContainer: {
     flexDirection: 'row',
   },
-  serialColumn: {
-    width: 58,
+  fixedLeftCols: {
     borderRightWidth: 1.5,
     borderRightColor: HopeColors.primaryBorder,
-    backgroundColor: HopeColors.surfaceMuted,
+    backgroundColor: HopeColors.surface,
   },
-  donorRow: {
+  fixedHeaderRow: {
     flexDirection: 'row',
   },
+  fixedDataRow: {
+    flexDirection: 'row',
+  },
+  trailingBlankRow: {
+    backgroundColor: '#FAFCFF',
+  },
+  monthHeaderRow: {
+    flexDirection: 'row',
+  },
+  monthDataRow: {
+    flexDirection: 'row',
+  },
+  srCol: {
+    width: 46,
+  },
+  nameCol: {
+    width: 126,
+  },
+  monthCol: {
+    width: MONTH_COL_WIDTH,
+  },
   headerCell: {
-    height: 44,
+    height: 42,
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: HopeColors.primary,
     borderRightWidth: 1,
     borderRightColor: HopeColors.primaryLight,
-    paddingHorizontal: 6,
+    paddingHorizontal: 4,
   },
-  headerCellFocused: {
+  headerCellActive: {
     backgroundColor: HopeColors.green,
-  },
-  serialHeaderCell: {
-    backgroundColor: HopeColors.primaryDark,
-    borderRightWidth: 0,
   },
   headerText: {
     fontSize: 12,
@@ -835,47 +1080,81 @@ const styles = StyleSheet.create({
     color: HopeColors.white,
     textAlign: 'center',
   },
-  donorCellWidth: {
-    width: 96,
-  },
   dataCell: {
-    height: 58,
+    height: 50,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: HopeColors.surface,
+    borderBottomWidth: 1,
     borderRightWidth: 1,
-    borderRightColor: HopeColors.border,
-    paddingHorizontal: 6,
+    borderColor: HopeColors.border,
+    paddingHorizontal: 4,
   },
-  serialDataCell: {
-    backgroundColor: HopeColors.surfaceMuted,
-    borderRightWidth: 0,
+  selectedMonthCell: {
+    backgroundColor: '#F3F8FE',
   },
-  serialValueText: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: HopeColors.primary,
+  filledAmountCell: {
+    backgroundColor: '#F4FBF6',
   },
-  dataCellFilled: {
-    backgroundColor: '#F3FBF6',
-  },
-  dataCellFocused: {
+  cellFocused: {
     backgroundColor: HopeColors.primarySoft,
-    borderWidth: 1.5,
     borderColor: HopeColors.primary,
+  },
+  srText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: HopeColors.textPrimary,
+  },
+  srTextMuted: {
+    color: HopeColors.textMuted,
+  },
+  nameInput: {
+    width: '100%',
+    height: 38,
+    fontSize: 13,
+    fontWeight: '600',
+    color: HopeColors.textPrimary,
+    paddingHorizontal: 6,
   },
   amountInput: {
     width: '100%',
-    height: 42,
+    height: 38,
     backgroundColor: HopeColors.white,
     borderWidth: 1,
     borderColor: HopeColors.borderStrong,
-    borderRadius: 8,
+    borderRadius: 6,
     textAlign: 'center',
-    fontSize: 15,
+    fontSize: 13,
     fontWeight: '700',
     color: HopeColors.textPrimary,
-    paddingHorizontal: 6,
+    paddingHorizontal: 4,
+  },
+  tableFooterRow: {
+    flexDirection: 'row',
+    backgroundColor: HopeColors.primaryDark,
+  },
+  footerCell: {
+    height: 40,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderRightWidth: 1,
+    borderRightColor: HopeColors.primaryLight,
+    paddingHorizontal: 4,
+  },
+  footerNoBorder: {
+    borderRightWidth: 0,
+  },
+  footerCellHighlighted: {
+    backgroundColor: HopeColors.greenDark,
+  },
+  footerTotalLabel: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: HopeColors.white,
+  },
+  footerTotalAmount: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#FEF08A',
   },
   expandRow: {
     flexDirection: 'row',
@@ -889,13 +1168,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     backgroundColor: HopeColors.primaryLight,
-    paddingVertical: 13,
+    paddingVertical: 12,
     paddingHorizontal: 14,
     borderRadius: 12,
-    elevation: 1,
   },
   expandBtnText: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
     color: HopeColors.white,
   },
@@ -908,7 +1186,7 @@ const styles = StyleSheet.create({
     backgroundColor: HopeColors.greenSoft,
     borderWidth: 1,
     borderColor: HopeColors.greenBorder,
-    paddingVertical: 12,
+    paddingVertical: 11,
     borderRadius: 12,
   },
   allVisibleText: {
@@ -917,18 +1195,15 @@ const styles = StyleSheet.create({
     color: HopeColors.greenDark,
   },
   collapseBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
     backgroundColor: HopeColors.surface,
     borderWidth: 1,
     borderColor: HopeColors.primaryBorder,
     paddingHorizontal: 12,
-    paddingVertical: 12,
+    paddingVertical: 11,
     borderRadius: 12,
   },
   collapseBtnText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
     color: HopeColors.primary,
   },
@@ -941,15 +1216,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: HopeColors.primary,
-    paddingVertical: 14,
+    backgroundColor: HopeColors.green,
+    paddingVertical: 13,
     paddingHorizontal: 14,
     borderRadius: 12,
-    elevation: 1,
   },
   actionBtnDisabled: {
     backgroundColor: HopeColors.disabledBg,
-    elevation: 0,
   },
   copyForwardTitle: {
     fontSize: 14,
@@ -958,7 +1231,7 @@ const styles = StyleSheet.create({
   },
   copyForwardSub: {
     fontSize: 11,
-    color: '#CBE1F7',
+    color: '#DCFCE7',
     fontWeight: '600',
     marginTop: 1,
   },
@@ -973,7 +1246,7 @@ const styles = StyleSheet.create({
     backgroundColor: HopeColors.surface,
     borderWidth: 1.5,
     borderColor: HopeColors.errorBorder,
-    paddingVertical: 14,
+    paddingVertical: 13,
     paddingHorizontal: 14,
     borderRadius: 12,
   },
@@ -987,5 +1260,51 @@ const styles = StyleSheet.create({
     color: HopeColors.textSecondary,
     fontWeight: '600',
     marginTop: 1,
+  },
+  pickerOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  pickerCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: HopeColors.surface,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: HopeColors.border,
+  },
+  pickerTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: HopeColors.textPrimary,
+    marginBottom: 12,
+  },
+  pickerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    marginBottom: 6,
+    backgroundColor: HopeColors.surfaceMuted,
+  },
+  pickerItemActive: {
+    backgroundColor: HopeColors.primarySoft,
+    borderWidth: 1,
+    borderColor: HopeColors.primaryBorder,
+  },
+  pickerItemText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: HopeColors.textPrimary,
+  },
+  pickerItemTextActive: {
+    color: HopeColors.primary,
+    fontWeight: '800',
   },
 });

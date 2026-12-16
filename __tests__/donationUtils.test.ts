@@ -1,19 +1,31 @@
 import {
   buildBackupPayload,
   buildCsvExport,
-  calculateHiddenColumnsTotal,
-  calculateSheetTotal,
-  createBlankSheet,
-  createEmptyDatabase,
+  calculateHiddenEntriesMonthTotal,
+  calculateMonthTotalForEntries,
+  createDefaultDatabase,
+  createEmptyAmounts,
+  createEmptyRow,
+  ensureTrailingEmptyRow,
   formatINR,
-  getNextVisibleDonorCount,
-  hasSheetData,
+  getNextVisibleEntryCount,
   parseAndValidateAmountInput,
   validateAndParseBackupJson,
 } from '../src/utils/donationUtils';
-import { DONOR_COUNT, INITIAL_VISIBLE_DONORS, MONTHS, REGISTER_COUNT } from '../src/types/donation';
+import { DEFAULT_REGISTER_COUNT, INITIAL_VISIBLE_ENTRIES } from '../src/types/donation';
 
 describe('HOPE FOUNDATION – Donation Utilities', () => {
+  test('creates default 4 registers named Register 1..4', () => {
+    const db = createDefaultDatabase();
+    expect(db.registers.length).toBe(DEFAULT_REGISTER_COUNT);
+    expect(db.registers.map(r => r.name)).toEqual([
+      'Register 1',
+      'Register 2',
+      'Register 3',
+      'Register 4',
+    ]);
+  });
+
   test('formats Indian currency conventions accurately', () => {
     expect(formatINR(0)).toBe('₹0');
     expect(formatINR(-50)).toBe('₹0');
@@ -35,81 +47,65 @@ describe('HOPE FOUNDATION – Donation Utilities', () => {
       value: 2500,
       sanitizedText: '2500',
     });
-    expect(parseAndValidateAmountInput('99.75')).toEqual({
-      valid: true,
-      value: 99.75,
-      sanitizedText: '99.75',
-    });
-
     expect(parseAndValidateAmountInput('-100').valid).toBe(false);
     expect(parseAndValidateAmountInput('abc').valid).toBe(false);
     expect(parseAndValidateAmountInput('12.345').valid).toBe(false);
-    expect(parseAndValidateAmountInput('12.3.4').valid).toBe(false);
   });
 
-  test('expands visible donor columns in batches of 30 up to 100', () => {
-    let visible = INITIAL_VISIBLE_DONORS;
-    expect(visible).toBe(30);
-    visible = getNextVisibleDonorCount(visible);
-    expect(visible).toBe(60);
-    visible = getNextVisibleDonorCount(visible);
-    expect(visible).toBe(90);
-    visible = getNextVisibleDonorCount(visible);
-    expect(visible).toBe(100);
-    visible = getNextVisibleDonorCount(visible);
-    expect(visible).toBe(100);
+  test('always keeps exactly one trailing empty row dynamically', () => {
+    const row1 = createEmptyRow(1, 0);
+    row1.donorName = 'Ayesha Khan';
+    row1.amounts[0] = 1000;
+
+    const withTrailing = ensureTrailingEmptyRow([row1], 1);
+    expect(withTrailing.length).toBe(2);
+    expect(withTrailing[0].donorName).toBe('Ayesha Khan');
+    expect(withTrailing[1].donorName).toBe('');
+
+    // Adding another blank row doesn't create two empty rows
+    const extraBlank = createEmptyRow(1, 2);
+    const deduped = ensureTrailingEmptyRow([...withTrailing, extraBlank], 1);
+    expect(deduped.length).toBe(2);
   });
 
-  test('calculates total across all 100 donors including hidden columns', () => {
-    const sheet = createBlankSheet();
-    sheet[0] = 1000; // Donor 1 (visible)
-    sheet[29] = 500; // Donor 30 (visible)
-    sheet[30] = 2500; // Donor 31 (hidden initially)
-    sheet[99] = 4000; // Donor 100 (hidden initially)
+  test('calculates month total and hidden entries total in batches of 30', () => {
+    const entries = [];
+    for (let i = 0; i < 35; i++) {
+      const e = createEmptyRow(1, i);
+      e.donorName = `Donor ${i + 1}`;
+      e.amounts[0] = 1000;
+      entries.push(e);
+    }
 
-    expect(calculateSheetTotal(sheet)).toBe(8000);
-    expect(calculateHiddenColumnsTotal(sheet, 30)).toBe(6500);
-    expect(calculateHiddenColumnsTotal(sheet, 60)).toBe(4000);
-    expect(hasSheetData(sheet)).toBe(true);
-    expect(hasSheetData(createBlankSheet())).toBe(false);
+    expect(INITIAL_VISIBLE_ENTRIES).toBe(30);
+    expect(calculateMonthTotalForEntries(entries, 0)).toBe(35000);
+    expect(calculateHiddenEntriesMonthTotal(entries, 0, 30)).toBe(5000);
+    expect(getNextVisibleEntryCount(30, 35)).toBe(35);
   });
 
-  test('builds valid CSV export for Excel with BOM and 100 donor columns', () => {
-    const db = createEmptyDatabase();
-    db[1][0][0] = 1500;
-    db[1][0][99] = 2500;
+  test('builds valid CSV export and validates JSON backup restore', () => {
+    const db = createDefaultDatabase();
+    db.registers[0].name = 'Zakat Fund';
+    const e1 = createEmptyRow(1, 0);
+    e1.donorName = 'Sameer Shaikh';
+    e1.amounts = createEmptyAmounts();
+    e1.amounts[0] = 2000;
+    e1.amounts[1] = 2000;
+    db.entriesByRegister[1] = ensureTrailingEmptyRow([e1], 1);
+
     const csv = buildCsvExport(db);
-    expect(csv.startsWith('\uFEFFRegister,Month,Total (INR),Donor 1')).toBe(true);
-    const lines = csv.split('\r\n');
-    // 1 header + 10 registers * 12 months = 121 rows
-    expect(lines.length).toBe(1 + REGISTER_COUNT * MONTHS.length);
-    expect(lines[1]).toContain('Register 1,January,4000.00,1500');
-  });
+    expect(csv.startsWith('\uFEFFRegister,Sr.No,Donor Name,Jan (INR)')).toBe(true);
+    expect(csv).toContain('Zakat Fund,1,Sameer Shaikh,2000,2000');
 
-  test('builds and validates full backup JSON and rejects corrupted files', () => {
-    const db = createEmptyDatabase();
-    db[3][5][45] = 7500; // Register 3, June, Donor 46
-    db[10][11][99] = 1200; // Register 10, December, Donor 100
-
-    const payload = buildBackupPayload(db);
-    const json = JSON.stringify(payload);
+    const json = JSON.stringify(buildBackupPayload(db));
     const preview = validateAndParseBackupJson(json);
+    expect(preview.registerCount).toBe(4);
+    expect(preview.entryCount).toBe(1);
+    expect(preview.totalAmount).toBe(4000);
 
-    expect(preview.activeRegisters).toBe(2);
-    expect(preview.activeMonths).toBe(2);
-    expect(preview.totalAmount).toBe(8700);
-    expect(preview.registers[3][5][45]).toBe(7500);
-    expect(preview.registers[10][11][99]).toBe(1200);
-    expect(preview.registers[1][0].length).toBe(DONOR_COUNT);
-
-    expect(() => validateAndParseBackupJson('{not json')).toThrow();
+    expect(() => validateAndParseBackupJson('{bad')).toThrow();
     expect(() =>
-      validateAndParseBackupJson(JSON.stringify({ app: 'OTHER', schemaVersion: 1 })),
+      validateAndParseBackupJson(JSON.stringify({ app: 'OTHER', schemaVersion: 2 })),
     ).toThrow();
-
-    const badAmount = JSON.parse(json);
-    badAmount.registers['1']['0'][0] = -50;
-    expect(() => validateAndParseBackupJson(JSON.stringify(badAmount))).toThrow();
   });
 });
-

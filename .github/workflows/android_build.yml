@@ -62,6 +62,11 @@ jobs:
             console.log('Updated version to ' + newVer + ' (versionCode ' + runNumber + ')');
           "
 
+      - name: Create .env file from Secrets
+        run: |
+          echo "EXPO_PUBLIC_SUPABASE_URL=${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}" > .env
+          echo "EXPO_PUBLIC_SUPABASE_SERVICE_ROLE_KEY=${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}" >> .env
+
       - name: Build Release APK
         working-directory: ./android
         run: |
