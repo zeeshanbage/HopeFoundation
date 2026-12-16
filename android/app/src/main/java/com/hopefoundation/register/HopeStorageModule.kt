@@ -27,7 +27,7 @@ private const val MONTH_COUNT = 12
 private const val DEFAULT_REGISTER_COUNT = 4
 
 private class HopeDatabaseHelper(context: Context) :
-    SQLiteOpenHelper(context, "hope_foundation.db", null, 2) {
+    SQLiteOpenHelper(context, "hope_foundation.db", null, 3) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -35,72 +35,71 @@ private class HopeDatabaseHelper(context: Context) :
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        createTables(db)
-        seedDefaultRegistersIfEmpty(db)
+        createPerUserTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        createTables(db)
-        seedDefaultRegistersIfEmpty(db)
+        if (oldVersion < 3) {
+            db.execSQL("DROP TABLE IF EXISTS donor_entries")
+            db.execSQL("DROP TABLE IF EXISTS registers")
+            db.execSQL("DROP TABLE IF EXISTS deleted_queue")
+        }
+        createPerUserTables(db)
     }
 
-    private fun createTables(db: SQLiteDatabase) {
+    private fun createPerUserTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS app_session (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS registers (
-                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                id INTEGER NOT NULL,
                 name TEXT NOT NULL,
                 sort_order INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
-                dirty INTEGER NOT NULL DEFAULT 0
+                dirty INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, id)
             )
             """.trimIndent()
         )
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS donor_entries (
-                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                id TEXT NOT NULL,
                 register_id INTEGER NOT NULL,
                 row_order INTEGER NOT NULL,
                 donor_name TEXT NOT NULL,
                 amounts_json TEXT NOT NULL,
                 updated_at INTEGER NOT NULL,
-                dirty INTEGER NOT NULL DEFAULT 0
+                dirty INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, id)
             )
             """.trimIndent()
         )
         db.execSQL(
             """
-            CREATE INDEX IF NOT EXISTS idx_donor_entries_reg_order
-            ON donor_entries (register_id, row_order)
+            CREATE INDEX IF NOT EXISTS idx_donor_entries_user_reg_order
+            ON donor_entries (user_id, register_id, row_order)
             """.trimIndent()
         )
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS deleted_queue (
+                user_id TEXT NOT NULL,
                 entity_type TEXT NOT NULL,
                 entity_id TEXT NOT NULL,
-                PRIMARY KEY (entity_type, entity_id)
+                PRIMARY KEY (user_id, entity_type, entity_id)
             )
             """.trimIndent()
         )
-    }
-
-    private fun seedDefaultRegistersIfEmpty(db: SQLiteDatabase) {
-        db.rawQuery("SELECT COUNT(*) FROM registers", null).use { cursor ->
-            if (cursor.moveToFirst() && cursor.getInt(0) == 0) {
-                for (i in 1..DEFAULT_REGISTER_COUNT) {
-                    val cv = ContentValues().apply {
-                        put("id", i)
-                        put("name", "Register $i")
-                        put("sort_order", i)
-                        put("updated_at", 0L)
-                        put("dirty", 0)
-                    }
-                    db.insert("registers", null, cv)
-                }
-            }
-        }
     }
 }
 
@@ -110,6 +109,7 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
     companion object {
         private const val REQUEST_CREATE_FILE = 4101
         private const val REQUEST_OPEN_FILE = 4102
+        private const val SESSION_KEY = "auth_session"
     }
 
     private val dbHelper = HopeDatabaseHelper(reactContext.applicationContext)
@@ -229,16 +229,90 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
         return out
     }
 
+    private fun seedUserRegistersIfEmpty(db: SQLiteDatabase, userId: String) {
+        db.rawQuery(
+            "SELECT COUNT(*) FROM registers WHERE user_id = ?",
+            arrayOf(userId)
+        ).use { cursor ->
+            if (cursor.moveToFirst() && cursor.getInt(0) == 0) {
+                for (i in 1..DEFAULT_REGISTER_COUNT) {
+                    val cv = ContentValues().apply {
+                        put("user_id", userId)
+                        put("id", i)
+                        put("name", "Register $i")
+                        put("sort_order", i)
+                        put("updated_at", 0L)
+                        put("dirty", 0)
+                    }
+                    db.insert("registers", null, cv)
+                }
+            }
+        }
+    }
+
     @ReactMethod
-    fun loadDatabase(promise: Promise) {
+    fun getSession(promise: Promise) {
         ioExecutor.execute {
             try {
                 val db = dbHelper.readableDatabase
+                var value: String? = null
+                db.rawQuery(
+                    "SELECT value FROM app_session WHERE key = ?",
+                    arrayOf(SESSION_KEY)
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        value = cursor.getString(0)
+                    }
+                }
+                promise.resolve(value)
+            } catch (e: Exception) {
+                promise.reject("SESSION_READ_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun setSession(sessionJson: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val db = dbHelper.writableDatabase
+                val cv = ContentValues().apply {
+                    put("key", SESSION_KEY)
+                    put("value", sessionJson)
+                }
+                db.insertWithOnConflict("app_session", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("SESSION_WRITE_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun clearSession(promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val db = dbHelper.writableDatabase
+                db.delete("app_session", "key = ?", arrayOf(SESSION_KEY))
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("SESSION_CLEAR_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun loadDatabase(userId: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                require(userId.isNotEmpty()) { "Missing userId." }
+                val db = dbHelper.writableDatabase
+                seedUserRegistersIfEmpty(db, userId)
 
                 val regArr = Arguments.createArray()
                 db.rawQuery(
-                    "SELECT id, name, sort_order, updated_at, dirty FROM registers ORDER BY sort_order ASC, id ASC",
-                    null
+                    "SELECT id, name, sort_order, updated_at, dirty FROM registers WHERE user_id = ? ORDER BY sort_order ASC, id ASC",
+                    arrayOf(userId)
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
                         val map = Arguments.createMap().apply {
@@ -254,8 +328,8 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
 
                 val entryArr = Arguments.createArray()
                 db.rawQuery(
-                    "SELECT id, register_id, row_order, donor_name, amounts_json, updated_at, dirty FROM donor_entries ORDER BY register_id ASC, row_order ASC",
-                    null
+                    "SELECT id, register_id, row_order, donor_name, amounts_json, updated_at, dirty FROM donor_entries WHERE user_id = ? ORDER BY register_id ASC, row_order ASC",
+                    arrayOf(userId)
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
                         val amountsJson = cursor.getString(4)
@@ -285,7 +359,10 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
 
                 val deletedRegs = Arguments.createArray()
                 val deletedEntries = Arguments.createArray()
-                db.rawQuery("SELECT entity_type, entity_id FROM deleted_queue", null).use { cursor ->
+                db.rawQuery(
+                    "SELECT entity_type, entity_id FROM deleted_queue WHERE user_id = ?",
+                    arrayOf(userId)
+                ).use { cursor ->
                     while (cursor.moveToNext()) {
                         val type = cursor.getString(0)
                         val entityId = cursor.getString(1)
@@ -312,6 +389,7 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun upsertRegister(
+        userId: String,
         id: Int,
         name: String,
         sortOrder: Int,
@@ -321,12 +399,13 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
     ) {
         ioExecutor.execute {
             try {
-                require(id > 0) { "Invalid register id." }
+                require(userId.isNotEmpty() && id > 0) { "Invalid register id." }
                 val cleanName = name.trim()
                 require(cleanName.isNotEmpty()) { "Register name cannot be empty." }
 
                 val db = dbHelper.writableDatabase
                 val cv = ContentValues().apply {
+                    put("user_id", userId)
                     put("id", id)
                     put("name", cleanName)
                     put("sort_order", sortOrder)
@@ -342,16 +421,25 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun deleteRegister(id: Int, queueSync: Boolean, promise: Promise) {
+    fun deleteRegister(userId: String, id: Int, queueSync: Boolean, promise: Promise) {
         ioExecutor.execute {
             try {
                 val db = dbHelper.writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete("donor_entries", "register_id = ?", arrayOf(id.toString()))
-                    db.delete("registers", "id = ?", arrayOf(id.toString()))
+                    db.delete(
+                        "donor_entries",
+                        "user_id = ? AND register_id = ?",
+                        arrayOf(userId, id.toString())
+                    )
+                    db.delete(
+                        "registers",
+                        "user_id = ? AND id = ?",
+                        arrayOf(userId, id.toString())
+                    )
                     if (queueSync) {
                         val dq = ContentValues().apply {
+                            put("user_id", userId)
                             put("entity_type", "register")
                             put("entity_id", id.toString())
                         }
@@ -370,6 +458,7 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun upsertEntry(
+        userId: String,
         id: String,
         registerId: Int,
         rowOrder: Int,
@@ -381,10 +470,11 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
     ) {
         ioExecutor.execute {
             try {
-                require(id.isNotEmpty()) { "Entry id cannot be empty." }
+                require(userId.isNotEmpty() && id.isNotEmpty()) { "Invalid entry id." }
                 val cleanAmounts = sanitizeAmountsArray(JSONArray(amountsJson))
                 val db = dbHelper.writableDatabase
                 val cv = ContentValues().apply {
+                    put("user_id", userId)
                     put("id", id)
                     put("register_id", registerId)
                     put("row_order", rowOrder)
@@ -402,15 +492,16 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun deleteEntry(id: String, queueSync: Boolean, promise: Promise) {
+    fun deleteEntry(userId: String, id: String, queueSync: Boolean, promise: Promise) {
         ioExecutor.execute {
             try {
                 val db = dbHelper.writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete("donor_entries", "id = ?", arrayOf(id))
+                    db.delete("donor_entries", "user_id = ? AND id = ?", arrayOf(userId, id))
                     if (queueSync) {
                         val dq = ContentValues().apply {
+                            put("user_id", userId)
                             put("entity_type", "entry")
                             put("entity_id", id)
                         }
@@ -429,6 +520,7 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun saveRegisterEntries(
+        userId: String,
         registerId: Int,
         entriesJson: String,
         dirty: Boolean,
@@ -442,8 +534,8 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
                 try {
                     val existingIds = mutableSetOf<String>()
                     db.rawQuery(
-                        "SELECT id FROM donor_entries WHERE register_id = ?",
-                        arrayOf(registerId.toString())
+                        "SELECT id FROM donor_entries WHERE user_id = ? AND register_id = ?",
+                        arrayOf(userId, registerId.toString())
                     ).use { cursor ->
                         while (cursor.moveToNext()) {
                             existingIds.add(cursor.getString(0))
@@ -461,6 +553,7 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
                         val updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
 
                         val cv = ContentValues().apply {
+                            put("user_id", userId)
                             put("id", id)
                             put("register_id", registerId)
                             put("row_order", rowOrder)
@@ -472,12 +565,12 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
                         db.insertWithOnConflict("donor_entries", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                     }
 
-                    // Remove rows no longer present and queue them for cloud sync if dirty
                     for (oldId in existingIds) {
                         if (!nextIds.contains(oldId)) {
-                            db.delete("donor_entries", "id = ?", arrayOf(oldId))
+                            db.delete("donor_entries", "user_id = ? AND id = ?", arrayOf(userId, oldId))
                             if (dirty) {
                                 val dq = ContentValues().apply {
+                                    put("user_id", userId)
                                     put("entity_type", "entry")
                                     put("entity_id", oldId)
                                 }
@@ -499,6 +592,7 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun replaceFullDatabase(
+        userId: String,
         registersJson: String,
         entriesJson: String,
         dirty: Boolean,
@@ -511,13 +605,14 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
                 val db = dbHelper.writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete("donor_entries", null, null)
-                    db.delete("registers", null, null)
-                    db.delete("deleted_queue", null, null)
+                    db.delete("donor_entries", "user_id = ?", arrayOf(userId))
+                    db.delete("registers", "user_id = ?", arrayOf(userId))
+                    db.delete("deleted_queue", "user_id = ?", arrayOf(userId))
 
                     for (i in 0 until regArr.length()) {
                         val obj = regArr.getJSONObject(i)
                         val cv = ContentValues().apply {
+                            put("user_id", userId)
                             put("id", obj.getInt("id"))
                             put("name", obj.getString("name"))
                             put("sort_order", obj.optInt("sortOrder", i + 1))
@@ -531,6 +626,7 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
                         val obj = entryArr.getJSONObject(i)
                         val cleanAmounts = sanitizeAmountsArray(obj.getJSONArray("amounts"))
                         val cv = ContentValues().apply {
+                            put("user_id", userId)
                             put("id", obj.getString("id"))
                             put("register_id", obj.getInt("registerId"))
                             put("row_order", obj.getInt("rowOrder"))
@@ -554,17 +650,17 @@ class HopeStorageModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun markSynced(promise: Promise) {
+    fun markSynced(userId: String, promise: Promise) {
         ioExecutor.execute {
             try {
                 val db = dbHelper.writableDatabase
                 db.beginTransaction()
                 try {
                     val regCv = ContentValues().apply { put("dirty", 0) }
-                    db.update("registers", regCv, "dirty = 1", null)
+                    db.update("registers", regCv, "user_id = ? AND dirty = 1", arrayOf(userId))
                     val entryCv = ContentValues().apply { put("dirty", 0) }
-                    db.update("donor_entries", entryCv, "dirty = 1", null)
-                    db.delete("deleted_queue", null, null)
+                    db.update("donor_entries", entryCv, "user_id = ? AND dirty = 1", arrayOf(userId))
+                    db.delete("deleted_queue", "user_id = ?", arrayOf(userId))
                     db.setTransactionSuccessful()
                 } finally {
                     db.endTransaction()

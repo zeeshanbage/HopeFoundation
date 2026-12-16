@@ -63,6 +63,10 @@ jest.mock('react-native', () => {
     BackHandler: {
       addEventListener: jest.fn(() => ({ remove: jest.fn() })),
     },
+    Linking: {
+      getInitialURL: jest.fn(async () => null),
+      addEventListener: jest.fn(() => ({ remove: jest.fn() })),
+    },
     useWindowDimensions: () => ({ width: 412, height: 915 }),
   };
 });

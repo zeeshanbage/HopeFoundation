@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactTestRenderer, { ReactTestInstance } from 'react-test-renderer';
 import App from '../App';
+import { AuthService } from '../src/services/AuthService';
 import { StorageService } from '../src/services/StorageService';
 import {
   buildBackupPayload,
@@ -64,6 +65,12 @@ async function flushPromises() {
 describe('HOPE FOUNDATION – Full Dynamic App Integration', () => {
   beforeEach(() => {
     StorageService.setAdapterForTesting();
+    AuthService.setSessionForTesting({
+      userId: 'test-user-1',
+      email: 'user1@hopefoundation.org',
+      accessToken: 'tok-1',
+      refreshToken: 'ref-1',
+    });
   });
 
   test('1. Starts with 4 default registers (1..4), supports adding, renaming, and deleting registers', async () => {
@@ -349,5 +356,59 @@ describe('HOPE FOUNDATION – Full Dynamic App Integration', () => {
     const parsed = validateAndParseBackupJson(json);
     expect(parsed.totalAmount).toBe(5000);
     expect(MONTHS.length).toBe(12);
+  });
+
+  test('5. Enforces per-user data isolation, shows login when signed out, and opens SetPasswordScreen on Reset Password', async () => {
+    // User 1 enters ₹5,000 in Register 1
+    await StorageService.loadLocalDatabase('user-a');
+    const rowA = createEmptyRow(1, 0);
+    rowA.donorName = 'User A Donor';
+    rowA.amounts[0] = 5000;
+    await StorageService.saveRegisterEntries(1, [rowA]);
+
+    // Switch to User 2 -> sees clean ₹0 database
+    AuthService.setSessionForTesting({
+      userId: 'user-b',
+      email: 'userb@hopefoundation.org',
+      accessToken: 'tok-b',
+      refreshToken: 'ref-b',
+    });
+
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(<App skipSplashDelayForTest />);
+    });
+    await flushPromises();
+    expect(
+      getTextContent(findByTestID(renderer.root, 'dashboard-grand-total')),
+    ).toBe('₹0');
+
+    // Tapping Reset Password on Dashboard opens SetPasswordScreen with no password restrictions
+    await ReactTestRenderer.act(async () => {
+      findByTestID(renderer.root, 'dashboard-reset-password-btn').props.onPress();
+    });
+    expect(queryByTestID(renderer.root, 'set-password-screen')).not.toBeNull();
+
+    // Mismatching passwords shows error; matching simple passwords calls updatePassword
+    await ReactTestRenderer.act(async () => {
+      findByTestID(renderer.root, 'set-password-input').props.onChangeText('123');
+      findByTestID(renderer.root, 'set-password-confirm-input').props.onChangeText('456');
+    });
+    await ReactTestRenderer.act(async () => {
+      await findByTestID(renderer.root, 'set-password-save-btn').props.onPress();
+    });
+    expect(getTextContent(findByTestID(renderer.root, 'set-password-error'))).toContain(
+      'do not match',
+    );
+
+    // Cancel back to dashboard, then logout -> shows LoginScreen
+    await ReactTestRenderer.act(async () => {
+      findByTestID(renderer.root, 'set-password-cancel-btn').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      await findByTestID(renderer.root, 'dashboard-logout-btn').props.onPress();
+    });
+    await flushPromises();
+    expect(queryByTestID(renderer.root, 'login-screen')).not.toBeNull();
   });
 });

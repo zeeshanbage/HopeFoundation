@@ -24,6 +24,7 @@ export interface DownloadProgressInfo {
   progress: number; // 0..1
   writtenBytes: number;
   totalBytes: number;
+  statusText: string;
 }
 
 export function normalizeVersion(raw: string): string {
@@ -130,6 +131,13 @@ export async function downloadAndInstallUpdate(
     throw new Error('Local cache directory is unavailable.');
   }
 
+  onProgress?.({
+    progress: 0,
+    writtenBytes: 0,
+    totalBytes: update.apkSizeBytes,
+    statusText: 'Preparing local cache...',
+  });
+
   const safeName = update.apkName.replace(/[^a-zA-Z0-9._-]/g, '_');
   const targetPath = `${cacheDir}${safeName}`;
 
@@ -165,6 +173,13 @@ export async function downloadAndInstallUpdate(
   }
 
   if (!alreadyValid) {
+    onProgress?.({
+      progress: 0,
+      writtenBytes: 0,
+      totalBytes: update.apkSizeBytes,
+      statusText: 'Connecting to GitHub download server...',
+    });
+
     const resumable = FileSystem.createDownloadResumable(
       update.apkUrl,
       targetPath,
@@ -178,10 +193,17 @@ export async function downloadAndInstallUpdate(
           total > 0
             ? Math.min(1, Math.max(0, progressEvent.totalBytesWritten / total))
             : 0;
+        const pct = Math.round(progress * 100);
+        const statusText =
+          progressEvent.totalBytesWritten === 0
+            ? 'Waiting for download stream...'
+            : `Downloading... ${pct}% (${formatFileSize(progressEvent.totalBytesWritten)} / ${formatFileSize(total)})`;
+
         onProgress?.({
           progress,
           writtenBytes: progressEvent.totalBytesWritten,
           totalBytes: total,
+          statusText,
         });
       },
     );
@@ -198,8 +220,16 @@ export async function downloadAndInstallUpdate(
       progress: 1,
       writtenBytes: update.apkSizeBytes,
       totalBytes: update.apkSizeBytes,
+      statusText: 'Update already downloaded. Opening installer...',
     });
   }
+
+  onProgress?.({
+    progress: 1,
+    writtenBytes: update.apkSizeBytes,
+    totalBytes: update.apkSizeBytes,
+    statusText: 'Opening Android installer...',
+  });
 
   const contentUri = await FileSystem.getContentUriAsync(targetPath);
   await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {

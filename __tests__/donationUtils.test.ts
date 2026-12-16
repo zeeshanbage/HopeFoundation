@@ -13,6 +13,7 @@ import {
   validateAndParseBackupJson,
 } from '../src/utils/donationUtils';
 import { DEFAULT_REGISTER_COUNT, INITIAL_VISIBLE_ENTRIES } from '../src/types/donation';
+import { parseAuthCallbackParams } from '../src/services/AuthService';
 import { formatFileSize, isVersionNewer } from '../src/services/UpdateService';
 
 describe('HOPE FOUNDATION – Donation Utilities', () => {
@@ -116,5 +117,20 @@ describe('HOPE FOUNDATION – Donation Utilities', () => {
     expect(isVersionNewer('1.0.3', 'v1.0.3')).toBe(false);
     expect(isVersionNewer('1.0.4', 'v1.0.3')).toBe(false);
     expect(formatFileSize(38353394)).toBe('36.6 MB');
+  });
+
+  test('parses Supabase invite and recovery callback URLs (hash and query)', () => {
+    const hashParams = parseAuthCallbackParams(
+      'hopefoundation://auth/callback#access_token=tok123&refresh_token=ref456&type=invite',
+    );
+    expect(hashParams.access_token).toBe('tok123');
+    expect(hashParams.refresh_token).toBe('ref456');
+    expect(hashParams.type).toBe('invite');
+
+    const queryParams = parseAuthCallbackParams(
+      'https://localhost:3000/?token_hash=th999&type=recovery',
+    );
+    expect(queryParams.token_hash).toBe('th999');
+    expect(queryParams.type).toBe('recovery');
   });
 });

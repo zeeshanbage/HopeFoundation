@@ -2,6 +2,7 @@ import 'react-native-url-polyfill/auto';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   BackHandler,
+  Linking,
   StatusBar,
   StyleSheet,
   Text,
@@ -12,7 +13,10 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { SplashScreen } from './src/components/SplashScreen';
 import { UpdateModal } from './src/components/UpdateModal';
 import { DashboardScreen, SyncStatus } from './src/screens/DashboardScreen';
+import { LoginScreen } from './src/screens/LoginScreen';
 import { MonthlyRegisterScreen } from './src/screens/MonthlyRegisterScreen';
+import { SetPasswordScreen } from './src/screens/SetPasswordScreen';
+import { AuthService, AuthSession } from './src/services/AuthService';
 import { createEmptyRow, StorageService } from './src/services/StorageService';
 import {
   checkForAppUpdate,
@@ -38,6 +42,10 @@ interface AppProps {
 export default function App({ skipSplashDelayForTest = false }: AppProps) {
   const [isReady, setIsReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [authScreen, setAuthScreen] = useState<'none' | 'setPassword'>('none');
+  const [canCancelSetPassword, setCanCancelSetPassword] = useState(false);
+
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [database, setDatabase] = useState<HopeDatabaseState>(() =>
     createDefaultDatabase(),
@@ -67,6 +75,19 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
     }
   }, []);
 
+  const loadUserDatabase = useCallback(
+    async (userSession: AuthSession, syncNow: boolean) => {
+      StorageService.setCurrentUser(userSession.userId);
+      const loaded = await StorageService.loadLocalDatabase(userSession.userId);
+      setDatabase(loaded);
+      setSelectedRegisterId(null);
+      if (syncNow) {
+        runCloudSync();
+      }
+    },
+    [runCloudSync],
+  );
+
   const runUpdateCheck = useCallback(async (manual: boolean) => {
     if (manual) {
       setCheckingUpdate(true);
@@ -95,11 +116,51 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
     }
   }, []);
 
+  const handleIncomingDeepLink = useCallback(
+    async (url: string | null) => {
+      if (!url) return false;
+      try {
+        const res = await AuthService.handleAuthCallbackUrl(url);
+        if (res && res.session) {
+          setSession(res.session);
+          await loadUserDatabase(res.session, !skipSplashDelayForTest);
+          if (res.shouldSetPassword) {
+            setCanCancelSetPassword(false);
+            setAuthScreen('setPassword');
+          }
+          return true;
+        }
+      } catch (err) {
+        setInitError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to open invite or reset link.',
+        );
+      }
+      return false;
+    },
+    [loadUserDatabase, skipSplashDelayForTest],
+  );
+
   const initializeApp = useCallback(async () => {
     setInitError(null);
     const startTime = Date.now();
     try {
-      const loaded = await StorageService.loadLocalDatabase();
+      // Check if launched via Supabase invite / recovery deep link
+      let openedViaLink = false;
+      if (!skipSplashDelayForTest && Linking?.getInitialURL) {
+        const initialUrl = await Linking.getInitialURL().catch(() => null);
+        openedViaLink = await handleIncomingDeepLink(initialUrl);
+      }
+
+      if (!openedViaLink) {
+        const savedSession = await AuthService.loadSavedSession();
+        setSession(savedSession);
+        if (savedSession) {
+          await loadUserDatabase(savedSession, !skipSplashDelayForTest);
+        }
+      }
+
       if (!skipSplashDelayForTest) {
         const elapsed = Date.now() - startTime;
         const remaining = SPLASH_MIN_DURATION_MS - elapsed;
@@ -107,31 +168,47 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
           await new Promise<void>(resolve => setTimeout(resolve, remaining));
         }
       }
-      setDatabase(loaded);
+
       setIsReady(true);
 
       if (!skipSplashDelayForTest) {
-        runCloudSync();
         runUpdateCheck(false);
       }
     } catch (err) {
       setInitError(
         err instanceof Error
           ? err.message
-          : 'Failed to load local donation database.',
+          : 'Failed to initialize application.',
       );
       setIsReady(true);
     }
-  }, [skipSplashDelayForTest, runCloudSync, runUpdateCheck]);
+  }, [
+    skipSplashDelayForTest,
+    handleIncomingDeepLink,
+    loadUserDatabase,
+    runUpdateCheck,
+  ]);
 
   useEffect(() => {
     initializeApp();
   }, [initializeApp]);
 
   useEffect(() => {
+    if (skipSplashDelayForTest || !Linking?.addEventListener) return;
+    const sub = Linking.addEventListener('url', event => {
+      handleIncomingDeepLink(event.url);
+    });
+    return () => sub.remove();
+  }, [skipSplashDelayForTest, handleIncomingDeepLink]);
+
+  useEffect(() => {
     const subscription = BackHandler.addEventListener(
       'hardwareBackPress',
       () => {
+        if (authScreen === 'setPassword' && canCancelSetPassword) {
+          setAuthScreen('none');
+          return true;
+        }
         if (selectedRegisterId !== null) {
           StorageService.flushPendingWrites().finally(() => {
             setSelectedRegisterId(null);
@@ -142,7 +219,36 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
       },
     );
     return () => subscription.remove();
-  }, [selectedRegisterId]);
+  }, [selectedRegisterId, authScreen, canCancelSetPassword]);
+
+  const handleSignedIn = useCallback(
+    async (newSession: AuthSession) => {
+      setSession(newSession);
+      setAuthScreen('none');
+      await loadUserDatabase(newSession, !skipSplashDelayForTest);
+    },
+    [loadUserDatabase, skipSplashDelayForTest],
+  );
+
+  const handleLinkToSetPassword = useCallback(
+    async (newSession: AuthSession) => {
+      setSession(newSession);
+      await loadUserDatabase(newSession, !skipSplashDelayForTest);
+      setCanCancelSetPassword(false);
+      setAuthScreen('setPassword');
+    },
+    [loadUserDatabase, skipSplashDelayForTest],
+  );
+
+  const handleSignOut = useCallback(async () => {
+    await StorageService.flushPendingWrites();
+    await AuthService.signOut();
+    setSession(null);
+    setAuthScreen('none');
+    setSelectedRegisterId(null);
+    setDatabase(createDefaultDatabase());
+    setSyncStatus('idle');
+  }, []);
 
   const handleAddRegister = useCallback((name: string) => {
     const now = Date.now();
@@ -239,18 +345,29 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
       <SafeAreaView style={styles.safeArea}>
         {initError && (
           <View style={styles.errorBar}>
-            <Text style={styles.errorText}>
-              Database recovery warning: {initError}
-            </Text>
-            <TouchableOpacity onPress={initializeApp}>
-              <Text style={styles.retryText}>Retry</Text>
+            <Text style={styles.errorText}>{initError}</Text>
+            <TouchableOpacity onPress={() => setInitError(null)}>
+              <Text style={styles.retryText}>Dismiss</Text>
             </TouchableOpacity>
           </View>
         )}
 
-        {selectedRegister === null ? (
+        {!session ? (
+          <LoginScreen
+            onSignedIn={handleSignedIn}
+            onLinkAcceptedToSetPassword={handleLinkToSetPassword}
+          />
+        ) : authScreen === 'setPassword' ? (
+          <SetPasswordScreen
+            userEmail={session.email}
+            canCancel={canCancelSetPassword}
+            onSuccess={() => setAuthScreen('none')}
+            onCancel={() => setAuthScreen('none')}
+          />
+        ) : selectedRegister === null ? (
           <DashboardScreen
             database={database}
+            userEmail={session.email}
             syncStatus={syncStatus}
             availableUpdate={availableUpdate}
             updateCheckFeedback={updateCheckFeedback}
@@ -258,6 +375,11 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
             onManualSync={runCloudSync}
             onCheckForUpdate={() => runUpdateCheck(true)}
             onOpenUpdateModal={() => setUpdateModalVisible(true)}
+            onOpenResetPassword={() => {
+              setCanCancelSetPassword(true);
+              setAuthScreen('setPassword');
+            }}
+            onSignOut={handleSignOut}
             onSelectRegister={setSelectedRegisterId}
             onAddRegister={handleAddRegister}
             onRenameRegister={handleRenameRegister}

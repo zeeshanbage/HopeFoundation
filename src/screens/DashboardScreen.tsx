@@ -29,6 +29,7 @@ export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline';
 
 interface DashboardScreenProps {
   database: HopeDatabaseState;
+  userEmail: string;
   syncStatus: SyncStatus;
   availableUpdate: ReleaseUpdateInfo | null;
   updateCheckFeedback: string | null;
@@ -36,6 +37,8 @@ interface DashboardScreenProps {
   onManualSync: () => void;
   onCheckForUpdate: () => void;
   onOpenUpdateModal: () => void;
+  onOpenResetPassword: () => void;
+  onSignOut: () => void;
   onSelectRegister: (registerId: number) => void;
   onAddRegister: (name: string) => void;
   onRenameRegister: (registerId: number, newName: string) => void;
@@ -45,6 +48,7 @@ interface DashboardScreenProps {
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   database,
+  userEmail,
   syncStatus,
   availableUpdate,
   updateCheckFeedback,
@@ -52,6 +56,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   onManualSync,
   onCheckForUpdate,
   onOpenUpdateModal,
+  onOpenResetPassword,
+  onSignOut,
   onSelectRegister,
   onAddRegister,
   onRenameRegister,
@@ -215,6 +221,32 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             </Text>
           </View>
         )}
+
+        {/* User Account Strip: Email + Reset Password + Logout */}
+        <View style={styles.accountStrip}>
+          <View style={styles.accountInfo}>
+            <Icon name="account-circle-outline" size={18} color={HopeColors.primary} />
+            <Text style={styles.accountEmail} numberOfLines={1}>
+              {userEmail || 'Signed-in User'}
+            </Text>
+          </View>
+          <View style={styles.accountActions}>
+            <TouchableOpacity
+              style={styles.resetPwBtn}
+              onPress={onOpenResetPassword}
+              testID="dashboard-reset-password-btn">
+              <Icon name="lock-reset" size={14} color={HopeColors.primary} />
+              <Text style={styles.resetPwText}>Reset Password</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.logoutBtn}
+              onPress={onSignOut}
+              testID="dashboard-logout-btn">
+              <Icon name="logout" size={14} color={HopeColors.error} />
+              <Text style={styles.logoutText}>Logout</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
 
         {/* Grand Total Summary Banner */}
         <View style={styles.summaryCard}>
@@ -745,5 +777,67 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: HopeColors.primary,
+  },
+  accountStrip: {
+    backgroundColor: HopeColors.surface,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: HopeColors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  accountInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  accountEmail: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: HopeColors.textPrimary,
+    flex: 1,
+  },
+  accountActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  resetPwBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: HopeColors.primarySoft,
+    borderWidth: 1,
+    borderColor: HopeColors.primaryBorder,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  resetPwText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: HopeColors.primary,
+  },
+  logoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: HopeColors.errorSoft,
+    borderWidth: 1,
+    borderColor: HopeColors.errorBorder,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  logoutText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: HopeColors.error,
   },
 });

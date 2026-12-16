@@ -24,16 +24,22 @@ export interface NativeLoadedPayload {
 }
 
 export interface NativeHopeStorage {
-  loadDatabase(): Promise<NativeLoadedPayload>;
+  loadDatabase(userId: string): Promise<NativeLoadedPayload>;
   upsertRegister(
+    userId: string,
     id: number,
     name: string,
     sortOrder: number,
     updatedAt: number,
     dirty: boolean,
   ): Promise<boolean>;
-  deleteRegister(id: number, queueSync: boolean): Promise<boolean>;
+  deleteRegister(
+    userId: string,
+    id: number,
+    queueSync: boolean,
+  ): Promise<boolean>;
   upsertEntry(
+    userId: string,
     id: string,
     registerId: number,
     rowOrder: number,
@@ -42,18 +48,24 @@ export interface NativeHopeStorage {
     updatedAt: number,
     dirty: boolean,
   ): Promise<boolean>;
-  deleteEntry(id: string, queueSync: boolean): Promise<boolean>;
+  deleteEntry(
+    userId: string,
+    id: string,
+    queueSync: boolean,
+  ): Promise<boolean>;
   saveRegisterEntries(
+    userId: string,
     registerId: number,
     entriesJson: string,
     dirty: boolean,
   ): Promise<boolean>;
   replaceFullDatabase(
+    userId: string,
     registersJson: string,
     entriesJson: string,
     dirty: boolean,
   ): Promise<boolean>;
-  markSynced(): Promise<boolean>;
+  markSynced(userId: string): Promise<boolean>;
   saveFileWithPicker(
     suggestedFileName: string,
     mimeType: string,
@@ -70,37 +82,55 @@ export interface NativeHopeStorage {
   deleteLocalSnapshot(fileName: string): Promise<boolean>;
 }
 
+interface UserMemoryBucket {
+  registers: RegisterRecord[];
+  entries: DonorEntry[];
+  deletedRegisters: Set<string>;
+  deletedEntries: Set<string>;
+}
+
 class InMemoryHopeStorage implements NativeHopeStorage {
-  private registers: RegisterRecord[] = createDefaultRegisters().map(r => ({
-    ...r,
-    dirty: false,
-  }));
-  private entries: DonorEntry[] = [];
-  private deletedRegisters: Set<string> = new Set();
-  private deletedEntries: Set<string> = new Set();
+  private users: Map<string, UserMemoryBucket> = new Map();
   private snapshots: Map<string, { content: string; modifiedAt: number }> =
     new Map();
 
-  async loadDatabase(): Promise<NativeLoadedPayload> {
+  private bucket(userId: string): UserMemoryBucket {
+    let b = this.users.get(userId);
+    if (!b) {
+      b = {
+        registers: createDefaultRegisters().map(r => ({ ...r, dirty: false })),
+        entries: [],
+        deletedRegisters: new Set(),
+        deletedEntries: new Set(),
+      };
+      this.users.set(userId, b);
+    }
+    return b;
+  }
+
+  async loadDatabase(userId: string): Promise<NativeLoadedPayload> {
+    const b = this.bucket(userId);
     return {
-      registers: this.registers.map(r => ({ ...r })),
-      entries: this.entries.map(e => ({
+      registers: b.registers.map(r => ({ ...r })),
+      entries: b.entries.map(e => ({
         ...e,
         amounts: [...e.amounts],
       })),
-      deletedRegisters: Array.from(this.deletedRegisters),
-      deletedEntries: Array.from(this.deletedEntries),
+      deletedRegisters: Array.from(b.deletedRegisters),
+      deletedEntries: Array.from(b.deletedEntries),
     };
   }
 
   async upsertRegister(
+    userId: string,
     id: number,
     name: string,
     sortOrder: number,
     updatedAt: number,
     dirty: boolean,
   ): Promise<boolean> {
-    const idx = this.registers.findIndex(r => r.id === id);
+    const b = this.bucket(userId);
+    const idx = b.registers.findIndex(r => r.id === id);
     const next: RegisterRecord = {
       id,
       name: name.trim(),
@@ -109,24 +139,30 @@ class InMemoryHopeStorage implements NativeHopeStorage {
       dirty,
     };
     if (idx >= 0) {
-      this.registers[idx] = next;
+      b.registers[idx] = next;
     } else {
-      this.registers.push(next);
+      b.registers.push(next);
     }
-    this.registers.sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+    b.registers.sort((a, bReg) => a.sortOrder - bReg.sortOrder || a.id - bReg.id);
     return true;
   }
 
-  async deleteRegister(id: number, queueSync: boolean): Promise<boolean> {
-    this.registers = this.registers.filter(r => r.id !== id);
-    this.entries = this.entries.filter(e => e.registerId !== id);
+  async deleteRegister(
+    userId: string,
+    id: number,
+    queueSync: boolean,
+  ): Promise<boolean> {
+    const b = this.bucket(userId);
+    b.registers = b.registers.filter(r => r.id !== id);
+    b.entries = b.entries.filter(e => e.registerId !== id);
     if (queueSync) {
-      this.deletedRegisters.add(String(id));
+      b.deletedRegisters.add(String(id));
     }
     return true;
   }
 
   async upsertEntry(
+    userId: string,
     id: string,
     registerId: number,
     rowOrder: number,
@@ -135,8 +171,9 @@ class InMemoryHopeStorage implements NativeHopeStorage {
     updatedAt: number,
     dirty: boolean,
   ): Promise<boolean> {
+    const b = this.bucket(userId);
     const amounts = normalizeAmounts(JSON.parse(amountsJson));
-    const idx = this.entries.findIndex(e => e.id === id);
+    const idx = b.entries.findIndex(e => e.id === id);
     const next: DonorEntry = {
       id,
       registerId,
@@ -147,26 +184,33 @@ class InMemoryHopeStorage implements NativeHopeStorage {
       dirty,
     };
     if (idx >= 0) {
-      this.entries[idx] = next;
+      b.entries[idx] = next;
     } else {
-      this.entries.push(next);
+      b.entries.push(next);
     }
     return true;
   }
 
-  async deleteEntry(id: string, queueSync: boolean): Promise<boolean> {
-    this.entries = this.entries.filter(e => e.id !== id);
+  async deleteEntry(
+    userId: string,
+    id: string,
+    queueSync: boolean,
+  ): Promise<boolean> {
+    const b = this.bucket(userId);
+    b.entries = b.entries.filter(e => e.id !== id);
     if (queueSync) {
-      this.deletedEntries.add(id);
+      b.deletedEntries.add(id);
     }
     return true;
   }
 
   async saveRegisterEntries(
+    userId: string,
     registerId: number,
     entriesJson: string,
     dirty: boolean,
   ): Promise<boolean> {
+    const b = this.bucket(userId);
     const incoming = (JSON.parse(entriesJson) as DonorEntry[]).map(e => ({
       ...e,
       registerId,
@@ -174,42 +218,45 @@ class InMemoryHopeStorage implements NativeHopeStorage {
       dirty,
     }));
     const nextIds = new Set(incoming.map(e => e.id));
-    for (const prev of this.entries) {
+    for (const prev of b.entries) {
       if (prev.registerId === registerId && !nextIds.has(prev.id) && dirty) {
-        this.deletedEntries.add(prev.id);
+        b.deletedEntries.add(prev.id);
       }
     }
-    this.entries = [
-      ...this.entries.filter(e => e.registerId !== registerId),
+    b.entries = [
+      ...b.entries.filter(e => e.registerId !== registerId),
       ...incoming,
     ];
     return true;
   }
 
   async replaceFullDatabase(
+    userId: string,
     registersJson: string,
     entriesJson: string,
     dirty: boolean,
   ): Promise<boolean> {
-    this.registers = (JSON.parse(registersJson) as RegisterRecord[]).map(r => ({
+    const b = this.bucket(userId);
+    b.registers = (JSON.parse(registersJson) as RegisterRecord[]).map(r => ({
       ...r,
       dirty,
     }));
-    this.entries = (JSON.parse(entriesJson) as DonorEntry[]).map(e => ({
+    b.entries = (JSON.parse(entriesJson) as DonorEntry[]).map(e => ({
       ...e,
       amounts: normalizeAmounts(e.amounts),
       dirty,
     }));
-    this.deletedRegisters.clear();
-    this.deletedEntries.clear();
+    b.deletedRegisters.clear();
+    b.deletedEntries.clear();
     return true;
   }
 
-  async markSynced(): Promise<boolean> {
-    this.registers = this.registers.map(r => ({ ...r, dirty: false }));
-    this.entries = this.entries.map(e => ({ ...e, dirty: false }));
-    this.deletedRegisters.clear();
-    this.deletedEntries.clear();
+  async markSynced(userId: string): Promise<boolean> {
+    const b = this.bucket(userId);
+    b.registers = b.registers.map(r => ({ ...r, dirty: false }));
+    b.entries = b.entries.map(e => ({ ...e, dirty: false }));
+    b.deletedRegisters.clear();
+    b.deletedEntries.clear();
     return true;
   }
 
@@ -272,6 +319,7 @@ class StorageServiceClass {
   private syncInFlight: Promise<CloudSyncResult> | null = null;
   private syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private localMutationSeq = 0;
+  private currentUserId = 'local-default-user';
 
   constructor() {
     const nativeMod = NativeModules?.HopeStorageModule as
@@ -284,6 +332,21 @@ class StorageServiceClass {
     }
   }
 
+  setCurrentUser(userId: string) {
+    if (this.currentUserId !== userId) {
+      if (this.syncDebounceTimer) {
+        clearTimeout(this.syncDebounceTimer);
+        this.syncDebounceTimer = null;
+      }
+      this.syncInFlight = null;
+      this.currentUserId = userId;
+    }
+  }
+
+  getCurrentUserId(): string {
+    return this.currentUserId;
+  }
+
   setAdapterForTesting(customAdapter?: NativeHopeStorage) {
     this.adapter = customAdapter ?? new InMemoryHopeStorage();
     this.writeQueue = Promise.resolve();
@@ -293,6 +356,7 @@ class StorageServiceClass {
       this.syncDebounceTimer = null;
     }
     this.localMutationSeq = 0;
+    this.currentUserId = 'test-user-1';
   }
 
   private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
@@ -338,17 +402,22 @@ class StorageServiceClass {
     return { registers, entriesByRegister };
   }
 
-  async loadLocalDatabase(): Promise<HopeDatabaseState> {
+  async loadLocalDatabase(userId?: string): Promise<HopeDatabaseState> {
+    if (userId) {
+      this.setCurrentUser(userId);
+    }
     await this.flushPendingWrites();
-    const payload = await this.adapter.loadDatabase();
+    const payload = await this.adapter.loadDatabase(this.currentUserId);
     return this.hydrateState(payload);
   }
 
   saveRegister(register: RegisterRecord): Promise<boolean> {
     this.localMutationSeq++;
+    const userId = this.currentUserId;
     const now = register.updatedAt || Date.now();
     return this.enqueueWrite(async () => {
       await this.adapter.upsertRegister(
+        userId,
         register.id,
         register.name.trim(),
         register.sortOrder,
@@ -362,8 +431,9 @@ class StorageServiceClass {
 
   deleteRegister(registerId: number): Promise<boolean> {
     this.localMutationSeq++;
+    const userId = this.currentUserId;
     return this.enqueueWrite(async () => {
-      await this.adapter.deleteRegister(registerId, true);
+      await this.adapter.deleteRegister(userId, registerId, true);
       this.triggerBackgroundSync();
       return true;
     });
@@ -371,12 +441,14 @@ class StorageServiceClass {
 
   saveEntry(entry: DonorEntry, keepIfBlank: boolean = false): Promise<boolean> {
     this.localMutationSeq++;
+    const userId = this.currentUserId;
     const now = entry.updatedAt || Date.now();
     return this.enqueueWrite(async () => {
       if (!keepIfBlank && isEntryBlank(entry)) {
-        await this.adapter.deleteEntry(entry.id, true);
+        await this.adapter.deleteEntry(userId, entry.id, true);
       } else {
         await this.adapter.upsertEntry(
+          userId,
           entry.id,
           entry.registerId,
           entry.rowOrder,
@@ -393,8 +465,9 @@ class StorageServiceClass {
 
   deleteEntry(entryId: string): Promise<boolean> {
     this.localMutationSeq++;
+    const userId = this.currentUserId;
     return this.enqueueWrite(async () => {
-      await this.adapter.deleteEntry(entryId, true);
+      await this.adapter.deleteEntry(userId, entryId, true);
       this.triggerBackgroundSync();
       return true;
     });
@@ -405,7 +478,7 @@ class StorageServiceClass {
     entries: DonorEntry[],
   ): Promise<boolean> {
     this.localMutationSeq++;
-    // Keep all rows except the single trailing blank row at the very end
+    const userId = this.currentUserId;
     const normalized = ensureTrailingEmptyRow(entries, registerId);
     const persistable = normalized
       .slice(0, Math.max(0, normalized.length - 1))
@@ -419,6 +492,7 @@ class StorageServiceClass {
 
     return this.enqueueWrite(async () => {
       await this.adapter.saveRegisterEntries(
+        userId,
         registerId,
         JSON.stringify(persistable),
         true,
@@ -485,6 +559,7 @@ class StorageServiceClass {
 
   restoreFullDatabase(database: HopeDatabaseState): Promise<boolean> {
     this.localMutationSeq++;
+    const userId = this.currentUserId;
     const now = Date.now();
     const regsPayload = database.registers.map((r, idx) => ({
       id: r.id,
@@ -512,6 +587,7 @@ class StorageServiceClass {
 
     return this.enqueueWrite(async () => {
       await this.adapter.replaceFullDatabase(
+        userId,
         JSON.stringify(regsPayload),
         JSON.stringify(entriesPayload),
         true,
@@ -542,17 +618,23 @@ class StorageServiceClass {
       return this.syncInFlight;
     }
 
+    const userId = this.currentUserId;
+
     const run = (async (): Promise<CloudSyncResult> => {
       try {
         await this.flushPendingWrites();
+        if (this.currentUserId !== userId) {
+          return { synced: false };
+        }
         const seqAtStart = this.localMutationSeq;
-        const local = await this.adapter.loadDatabase();
+        const local = await this.adapter.loadDatabase(userId);
 
-        // 1. Push queued deletions
+        // 1. Push queued deletions scoped to this user
         if (local.deletedEntries.length > 0) {
           const { error } = await supabase
             .from('hf_entries')
             .delete()
+            .eq('user_id', userId)
             .in('id', local.deletedEntries);
           if (error) throw new Error(error.message);
         }
@@ -565,32 +647,35 @@ class StorageServiceClass {
             const { error } = await supabase
               .from('hf_registers')
               .delete()
+              .eq('user_id', userId)
               .in('id', regIds);
             if (error) throw new Error(error.message);
           }
         }
 
-        // 2. Push dirty registers
+        // 2. Push dirty registers for this user
         const dirtyRegs = local.registers.filter(r => r.dirty);
         if (dirtyRegs.length > 0) {
           const { error } = await supabase.from('hf_registers').upsert(
             dirtyRegs.map(r => ({
+              user_id: userId,
               id: r.id,
               name: r.name,
               sort_order: r.sortOrder,
               updated_at: new Date(r.updatedAt || Date.now()).toISOString(),
             })),
-            { onConflict: 'id' },
+            { onConflict: 'user_id,id' },
           );
           if (error) throw new Error(error.message);
         }
 
-        // 3. Push dirty entries (including renamed rows whose name was temporarily cleared)
+        // 3. Push dirty entries for this user
         const dirtyEntries = local.entries.filter(e => e.dirty);
         if (dirtyEntries.length > 0) {
           const { error } = await supabase.from('hf_entries').upsert(
             dirtyEntries.map(e => ({
               id: e.id,
+              user_id: userId,
               register_id: e.registerId,
               row_order: e.rowOrder,
               donor_name: e.donorName,
@@ -602,18 +687,21 @@ class StorageServiceClass {
           if (error) throw new Error(error.message);
         }
 
-        // If user edited anything while push was in flight, abort overwriting local state & re-sync
+        if (this.currentUserId !== userId) {
+          return { synced: false };
+        }
         if (this.localMutationSeq !== seqAtStart) {
           this.triggerBackgroundSync();
           return { synced: false };
         }
 
-        await this.adapter.markSynced();
+        await this.adapter.markSynced(userId);
 
-        // 4. Pull authoritative state from Supabase
+        // 4. Pull authoritative state for this user from Supabase
         const { data: remoteRegs, error: regFetchErr } = await supabase
           .from('hf_registers')
           .select('id, name, sort_order, updated_at')
+          .eq('user_id', userId)
           .order('sort_order', { ascending: true })
           .order('id', { ascending: true });
 
@@ -626,12 +714,13 @@ class StorageServiceClass {
               : createDefaultDatabase().registers;
           const { error: seedErr } = await supabase.from('hf_registers').upsert(
             seedRegs.map(r => ({
+              user_id: userId,
               id: r.id,
               name: r.name,
               sort_order: r.sortOrder,
               updated_at: new Date().toISOString(),
             })),
-            { onConflict: 'id' },
+            { onConflict: 'user_id,id' },
           );
           if (seedErr) throw new Error(seedErr.message);
           return { synced: true };
@@ -640,12 +729,15 @@ class StorageServiceClass {
         const { data: remoteEntries, error: entryFetchErr } = await supabase
           .from('hf_entries')
           .select('id, register_id, row_order, donor_name, amounts, updated_at')
+          .eq('user_id', userId)
           .order('register_id', { ascending: true })
           .order('row_order', { ascending: true });
 
         if (entryFetchErr) throw new Error(entryFetchErr.message);
 
-        // Guard again right before touching local SQLite or React state
+        if (this.currentUserId !== userId) {
+          return { synced: false };
+        }
         if (this.localMutationSeq !== seqAtStart) {
           this.triggerBackgroundSync();
           return { synced: false };
@@ -669,6 +761,7 @@ class StorageServiceClass {
 
         await this.enqueueWrite(() =>
           this.adapter.replaceFullDatabase(
+            userId,
             JSON.stringify(mappedRegs),
             JSON.stringify(mappedEntries),
             false,

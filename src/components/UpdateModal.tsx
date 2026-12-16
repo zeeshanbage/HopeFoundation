@@ -44,6 +44,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       progress: 0,
       writtenBytes: 0,
       totalBytes: updateInfo.apkSizeBytes,
+      statusText: 'Starting update...',
     });
     try {
       await downloadAndInstallUpdate(updateInfo, info => {
@@ -99,12 +100,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <View style={styles.progressMetaRow}>
                 <ActivityIndicator size="small" color={HopeColors.primary} />
                 <Text style={styles.progressText}>
-                  Downloading... {pct}% (
-                  {formatFileSize(progress?.writtenBytes || 0)} /{' '}
-                  {formatFileSize(
-                    progress?.totalBytes || updateInfo.apkSizeBytes,
-                  )}
-                  )
+                  {progress?.statusText || 'Starting update...'}
                 </Text>
               </View>
             </View>
