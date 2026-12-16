@@ -135,6 +135,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setBanner(null);
+    setBusy(true);
+    try {
+      await AuthService.startGoogleSignIn();
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text:
+          err instanceof Error ? err.message : 'Unable to start Google Sign-In.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
@@ -263,6 +279,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     {mode === 'login' ? 'Sign In' : 'Create Account'}
                   </Text>
                 )}
+              </TouchableOpacity>
+
+              <View style={styles.orDivider}>
+                <View style={styles.orLine} />
+                <Text style={styles.orText}>OR</Text>
+                <View style={styles.orLine} />
+              </View>
+
+              <TouchableOpacity
+                style={styles.googleBtn}
+                onPress={handleGoogleSignIn}
+                disabled={busy}
+                testID="google-signin-btn">
+                <Icon name="google" size={18} color={HopeColors.primary} />
+                <Text style={styles.googleBtnText}>Continue with Google</Text>
               </TouchableOpacity>
 
               <View style={styles.linksRow}>
@@ -422,6 +453,39 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: HopeColors.white,
+  },
+  orDivider: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 14,
+    marginBottom: 12,
+    gap: 10,
+  },
+  orLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: HopeColors.border,
+  },
+  orText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: HopeColors.textMuted,
+  },
+  googleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: HopeColors.white,
+    borderWidth: 1.5,
+    borderColor: HopeColors.borderStrong,
+    borderRadius: 12,
+    paddingVertical: 12,
+  },
+  googleBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: HopeColors.textPrimary,
   },
   linksRow: {
     flexDirection: 'row',

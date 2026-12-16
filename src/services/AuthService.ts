@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { Linking, NativeModules, Platform } from 'react-native';
 import { getSupabaseClient } from '../config/supabase';
 
 export const AUTH_REDIRECT_URL = 'hopefoundation://auth/callback';
@@ -57,9 +57,11 @@ export function parseAuthCallbackParams(rawUrl: string): Record<string, string> 
 
 class AuthServiceClass {
   private memorySession: AuthSession | null = null;
+  private expectingGoogleOAuth = false;
 
   setSessionForTesting(session: AuthSession | null) {
     this.memorySession = session;
+    this.expectingGoogleOAuth = false;
   }
 
   async loadSavedSession(): Promise<AuthSession | null> {
@@ -165,6 +167,26 @@ class AuthServiceClass {
     return { session: null, needsConfirmation: true };
   }
 
+  async startGoogleSignIn(): Promise<void> {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      throw new Error('Supabase connection is not configured.');
+    }
+    this.expectingGoogleOAuth = true;
+    const { data, error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: AUTH_REDIRECT_URL,
+        skipBrowserRedirect: true,
+      },
+    });
+    if (error || !data?.url) {
+      this.expectingGoogleOAuth = false;
+      throw new Error(error?.message || 'Could not start Google Sign-In.');
+    }
+    await Linking.openURL(data.url);
+  }
+
   async sendPasswordResetEmail(email: string): Promise<void> {
     const supabase = getSupabaseClient();
     if (!supabase) {
@@ -247,8 +269,10 @@ class AuthServiceClass {
     await this.persistSession(authSession);
 
     const linkType = (params.type || '').toLowerCase();
+    const isGoogleCallback = this.expectingGoogleOAuth;
+    this.expectingGoogleOAuth = false;
     const shouldSetPassword =
-      linkType === 'invite' || linkType === 'recovery' || hasAuthTokens;
+      !isGoogleCallback && (linkType === 'invite' || linkType === 'recovery');
 
     return { session: authSession, shouldSetPassword };
   }

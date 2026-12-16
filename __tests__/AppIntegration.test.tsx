@@ -410,5 +410,6 @@ describe('HOPE FOUNDATION – Full Dynamic App Integration', () => {
     });
     await flushPromises();
     expect(queryByTestID(renderer.root, 'login-screen')).not.toBeNull();
+    expect(queryByTestID(renderer.root, 'google-signin-btn')).not.toBeNull();
   });
 });

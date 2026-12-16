@@ -100,7 +100,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <View style={styles.progressMetaRow}>
                 <ActivityIndicator size="small" color={HopeColors.primary} />
                 <Text style={styles.progressText}>
-                  {progress?.statusText || 'Starting update...'}
+                  Downloading... {pct}% (
+                  {formatFileSize(progress?.writtenBytes || 0)} /{' '}
+                  {formatFileSize(
+                    progress?.totalBytes || updateInfo.apkSizeBytes,
+                  )}
+                  )
                 </Text>
               </View>
             </View>
