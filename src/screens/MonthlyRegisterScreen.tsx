@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -48,7 +48,7 @@ interface MonthlyRegisterScreenProps {
   onBackToDashboard: () => void;
 }
 
-const MONTH_COL_WIDTH = 88;
+const MONTH_COL_WIDTH = 112;
 
 export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
   register,
@@ -76,15 +76,12 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
   const [copyDialogVisible, setCopyDialogVisible] = useState(false);
   const [blankDialogVisible, setBlankDialogVisible] = useState(false);
 
-  const horizontalScrollRef = useRef<ScrollView>(null);
-
   // Reset pagination & drafts when switching register
   useEffect(() => {
     setVisibleLimit(INITIAL_VISIBLE_ENTRIES);
     setAmountDrafts({});
     setFocusedCell(null);
     setStatusBanner(null);
-    horizontalScrollRef.current?.scrollTo({ x: 0, animated: false });
   }, [register.id]);
 
   // Ensure there is always one trailing empty row ready for typing
@@ -147,10 +144,8 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
 
   const handleSelectMonth = (idx: number) => {
     setStatusBanner(null);
+    setFocusedCell(null);
     setSelectedMonthIndex(idx);
-    // Scroll horizontal table smoothly toward selected month column
-    const targetX = Math.max(0, (idx - 1) * MONTH_COL_WIDTH);
-    horizontalScrollRef.current?.scrollTo({ x: targetX, animated: true });
   };
 
   const handleDonorNameChange = (entryId: string, nameText: string) => {
@@ -467,168 +462,134 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
             </TouchableOpacity>
           </View>
 
-          <View style={styles.tableContainer}>
-            {/* Fixed Left Columns: Sr.No + Donor Name */}
-            <View style={styles.fixedLeftCols}>
-              <View style={styles.fixedHeaderRow}>
-                <View style={[styles.headerCell, styles.srCol]}>
-                  <Text style={styles.headerText}>Sr.No</Text>
-                </View>
-                <View style={[styles.headerCell, styles.nameCol]}>
-                  <Text style={styles.headerText}>Donor Name</Text>
-                </View>
+          <View style={styles.singleMonthTable}>
+            {/* Table Header: Sr.No | Donor Name | Selected Month (₹) */}
+            <View style={styles.tableRow}>
+              <View style={[styles.headerCell, styles.srCol]}>
+                <Text style={styles.headerText}>Sr.No</Text>
               </View>
-
-              {displayedRows.map((entry, idx) => {
-                const isTrailing = isEntryBlank(entry);
-                const rowSrNo = isTrailing ? savedEntries.length + 1 : idx + 1;
-                const nameFocusKey = `name_${entry.id}`;
-                return (
-                  <View
-                    key={entry.id}
-                    style={[
-                      styles.fixedDataRow,
-                      isTrailing && styles.trailingBlankRow,
-                    ]}>
-                    <View style={[styles.dataCell, styles.srCol]}>
-                      <Text
-                        style={[
-                          styles.srText,
-                          isTrailing && styles.srTextMuted,
-                        ]}>
-                        {rowSrNo}
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.dataCell,
-                        styles.nameCol,
-                        focusedCell === nameFocusKey && styles.cellFocused,
-                      ]}>
-                      <TextInput
-                        style={styles.nameInput}
-                        value={entry.donorName}
-                        onChangeText={txt => handleDonorNameChange(entry.id, txt)}
-                        onFocus={() => setFocusedCell(nameFocusKey)}
-                        onBlur={() => handleDonorNameBlur(entry.id)}
-                        placeholder={
-                          isTrailing ? 'New donor name...' : 'Donor name'
-                        }
-                        placeholderTextColor={HopeColors.disabledText}
-                        testID={`donor-name-input-${rowSrNo}`}
-                      />
-                    </View>
-                  </View>
-                );
-              })}
-
-              {/* Table Footer Total Label */}
-              <View style={styles.tableFooterRow}>
-                <View style={[styles.footerCell, styles.srCol, styles.footerNoBorder]} />
-                <View style={[styles.footerCell, styles.nameCol]}>
-                  <Text style={styles.footerTotalLabel}>Total</Text>
-                </View>
+              <View style={[styles.headerCell, styles.nameColFlex]}>
+                <Text style={styles.headerText}>Donor Name</Text>
+              </View>
+              <View
+                style={[
+                  styles.headerCell,
+                  styles.monthCol,
+                  styles.headerCellActive,
+                  styles.lastColNoBorder,
+                ]}>
+                <Text style={styles.headerText}>
+                  {SHORT_MONTHS[selectedMonthIndex]} (₹)
+                </Text>
               </View>
             </View>
 
-            {/* Horizontally Scrollable 12 Months (Jan..Dec) */}
-            <ScrollView
-              ref={horizontalScrollRef}
-              horizontal
-              showsHorizontalScrollIndicator={true}
-              keyboardShouldPersistTaps="handled"
-              testID="months-horizontal-scroll">
-              <View>
-                {/* Header Row */}
-                <View style={styles.monthHeaderRow}>
-                  {SHORT_MONTHS.map((mName, mIdx) => (
-                    <TouchableOpacity
-                      key={mName}
-                      onPress={() => handleSelectMonth(mIdx)}
+            {/* Dynamic Donor Rows (always keeps 1 trailing empty row) */}
+            {displayedRows.map((entry, idx) => {
+              const isTrailing = isEntryBlank(entry);
+              const rowSrNo = isTrailing ? savedEntries.length + 1 : idx + 1;
+              const nameFocusKey = `name_${entry.id}`;
+              const draftKey = `${entry.id}_${selectedMonthIndex}`;
+              const val = entry.amounts[selectedMonthIndex];
+              const displayVal =
+                draftKey in amountDrafts
+                  ? amountDrafts[draftKey]
+                  : formatAmountForInput(val);
+              const isNameFocused = focusedCell === nameFocusKey;
+              const isAmountFocused = focusedCell === draftKey;
+
+              return (
+                <View
+                  key={entry.id}
+                  style={[
+                    styles.tableRow,
+                    isTrailing && styles.trailingBlankRow,
+                  ]}>
+                  <View style={[styles.dataCell, styles.srCol]}>
+                    <Text
                       style={[
-                        styles.headerCell,
-                        styles.monthCol,
-                        mIdx === selectedMonthIndex && styles.headerCellActive,
+                        styles.srText,
+                        isTrailing && styles.srTextMuted,
                       ]}>
-                      <Text style={styles.headerText}>{mName} (₹)</Text>
-                    </TouchableOpacity>
-                  ))}
+                      {rowSrNo}
+                    </Text>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.dataCell,
+                      styles.nameColFlex,
+                      isNameFocused && styles.cellFocused,
+                    ]}>
+                    <TextInput
+                      style={styles.nameInput}
+                      value={entry.donorName}
+                      onChangeText={txt => handleDonorNameChange(entry.id, txt)}
+                      onFocus={() => setFocusedCell(nameFocusKey)}
+                      onBlur={() => handleDonorNameBlur(entry.id)}
+                      placeholder={
+                        isTrailing ? 'New donor name...' : 'Donor name'
+                      }
+                      placeholderTextColor={HopeColors.disabledText}
+                      testID={`donor-name-input-${rowSrNo}`}
+                    />
+                  </View>
+
+                  <View
+                    style={[
+                      styles.dataCell,
+                      styles.monthCol,
+                      styles.lastColNoBorder,
+                      styles.selectedMonthCell,
+                      val !== null && styles.filledAmountCell,
+                      isAmountFocused && styles.cellFocused,
+                    ]}>
+                    <TextInput
+                      style={styles.amountInput}
+                      value={displayVal}
+                      onChangeText={txt =>
+                        handleAmountChange(entry.id, selectedMonthIndex, txt)
+                      }
+                      onFocus={() => setFocusedCell(draftKey)}
+                      onBlur={() =>
+                        handleAmountBlur(entry.id, selectedMonthIndex)
+                      }
+                      keyboardType="decimal-pad"
+                      placeholder="0"
+                      placeholderTextColor={HopeColors.disabledText}
+                      selectTextOnFocus
+                      testID={`amount-input-${rowSrNo}-${selectedMonthIndex}`}
+                    />
+                  </View>
                 </View>
+              );
+            })}
 
-                {/* Data Rows */}
-                {displayedRows.map((entry, idx) => {
-                  const isTrailing = isEntryBlank(entry);
-                  const rowSrNo = isTrailing ? savedEntries.length + 1 : idx + 1;
-                  return (
-                    <View
-                      key={`m_${entry.id}`}
-                      style={[
-                        styles.monthDataRow,
-                        isTrailing && styles.trailingBlankRow,
-                      ]}>
-                      {SHORT_MONTHS.map((_, mIdx) => {
-                        const draftKey = `${entry.id}_${mIdx}`;
-                        const val = entry.amounts[mIdx];
-                        const displayVal =
-                          draftKey in amountDrafts
-                            ? amountDrafts[draftKey]
-                            : formatAmountForInput(val);
-                        const isSelectedCol = mIdx === selectedMonthIndex;
-                        const isFocused = focusedCell === draftKey;
-
-                        return (
-                          <View
-                            key={draftKey}
-                            style={[
-                              styles.dataCell,
-                              styles.monthCol,
-                              isSelectedCol && styles.selectedMonthCell,
-                              val !== null && styles.filledAmountCell,
-                              isFocused && styles.cellFocused,
-                            ]}>
-                            <TextInput
-                              style={styles.amountInput}
-                              value={displayVal}
-                              onChangeText={txt =>
-                                handleAmountChange(entry.id, mIdx, txt)
-                              }
-                              onFocus={() => setFocusedCell(draftKey)}
-                              onBlur={() => handleAmountBlur(entry.id, mIdx)}
-                              keyboardType="decimal-pad"
-                              placeholder="0"
-                              placeholderTextColor={HopeColors.disabledText}
-                              selectTextOnFocus
-                              testID={`amount-input-${rowSrNo}-${mIdx}`}
-                            />
-                          </View>
-                        );
-                      })}
-                    </View>
-                  );
-                })}
-
-                {/* Per-Month Totals Footer Row */}
-                <View style={styles.tableFooterRow}>
-                  {monthTotals.map((total, mIdx) => (
-                    <View
-                      key={`tot_${mIdx}`}
-                      style={[
-                        styles.footerCell,
-                        styles.monthCol,
-                        mIdx === selectedMonthIndex &&
-                          styles.footerCellHighlighted,
-                      ]}>
-                      <Text
-                        style={styles.footerTotalAmount}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit>
-                        {formatINR(total)}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
+            {/* Table Footer Total Row for Selected Month */}
+            <View style={styles.tableFooterRow}>
+              <View
+                style={[styles.footerCell, styles.srCol, styles.footerNoBorder]}
+              />
+              <View style={[styles.footerCell, styles.nameColFlex]}>
+                <Text style={styles.footerTotalLabel}>
+                  Total ({SHORT_MONTHS[selectedMonthIndex]})
+                </Text>
               </View>
-            </ScrollView>
+              <View
+                style={[
+                  styles.footerCell,
+                  styles.monthCol,
+                  styles.footerCellHighlighted,
+                  styles.lastColNoBorder,
+                ]}>
+                <Text
+                  style={styles.footerTotalAmount}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit>
+                  {formatINR(selectedMonthTotal)}
+                </Text>
+              </View>
+            </View>
           </View>
         </View>
 
@@ -1030,37 +991,27 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: HopeColors.primary,
   },
-  tableContainer: {
-    flexDirection: 'row',
+  singleMonthTable: {
+    width: '100%',
   },
-  fixedLeftCols: {
-    borderRightWidth: 1.5,
-    borderRightColor: HopeColors.primaryBorder,
-    backgroundColor: HopeColors.surface,
-  },
-  fixedHeaderRow: {
+  tableRow: {
     flexDirection: 'row',
-  },
-  fixedDataRow: {
-    flexDirection: 'row',
+    width: '100%',
   },
   trailingBlankRow: {
     backgroundColor: '#FAFCFF',
   },
-  monthHeaderRow: {
-    flexDirection: 'row',
-  },
-  monthDataRow: {
-    flexDirection: 'row',
-  },
   srCol: {
-    width: 46,
+    width: 48,
   },
-  nameCol: {
-    width: 126,
+  nameColFlex: {
+    flex: 1,
   },
   monthCol: {
     width: MONTH_COL_WIDTH,
+  },
+  lastColNoBorder: {
+    borderRightWidth: 0,
   },
   headerCell: {
     height: 42,
