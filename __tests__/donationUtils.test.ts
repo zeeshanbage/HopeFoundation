@@ -13,6 +13,7 @@ import {
   validateAndParseBackupJson,
 } from '../src/utils/donationUtils';
 import { DEFAULT_REGISTER_COUNT, INITIAL_VISIBLE_ENTRIES } from '../src/types/donation';
+import { formatFileSize, isVersionNewer } from '../src/services/UpdateService';
 
 describe('HOPE FOUNDATION – Donation Utilities', () => {
   test('creates default 4 registers named Register 1..4', () => {
@@ -107,5 +108,13 @@ describe('HOPE FOUNDATION – Donation Utilities', () => {
     expect(() =>
       validateAndParseBackupJson(JSON.stringify({ app: 'OTHER', schemaVersion: 2 })),
     ).toThrow();
+  });
+
+  test('compares app versions and formats APK file sizes for self-update', () => {
+    expect(isVersionNewer('1.0.2', 'v1.0.3')).toBe(true);
+    expect(isVersionNewer('1.0.9', 'v1.0.10')).toBe(true);
+    expect(isVersionNewer('1.0.3', 'v1.0.3')).toBe(false);
+    expect(isVersionNewer('1.0.4', 'v1.0.3')).toBe(false);
+    expect(formatFileSize(38353394)).toBe('36.6 MB');
   });
 });

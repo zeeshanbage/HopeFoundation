@@ -4,6 +4,25 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 jest.mock('react-native-url-polyfill/auto', () => ({}));
 
+jest.mock('expo-application', () => ({
+  nativeApplicationVersion: '1.0.0',
+}));
+
+jest.mock('expo-file-system/legacy', () => ({
+  cacheDirectory: 'file:///cache/',
+  readDirectoryAsync: jest.fn(async () => []),
+  getInfoAsync: jest.fn(async () => ({ exists: false })),
+  deleteAsync: jest.fn(async () => undefined),
+  createDownloadResumable: jest.fn(() => ({
+    downloadAsync: jest.fn(async () => ({ status: 200 })),
+  })),
+  getContentUriAsync: jest.fn(async uri => uri),
+}));
+
+jest.mock('expo-intent-launcher', () => ({
+  startActivityAsync: jest.fn(async () => undefined),
+}));
+
 jest.mock('react-native', () => {
   const React = require('react');
   const createComponent = name => {

@@ -10,9 +10,14 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { SplashScreen } from './src/components/SplashScreen';
+import { UpdateModal } from './src/components/UpdateModal';
 import { DashboardScreen, SyncStatus } from './src/screens/DashboardScreen';
 import { MonthlyRegisterScreen } from './src/screens/MonthlyRegisterScreen';
 import { createEmptyRow, StorageService } from './src/services/StorageService';
+import {
+  checkForAppUpdate,
+  ReleaseUpdateInfo,
+} from './src/services/UpdateService';
 import { HopeColors } from './src/theme/theme';
 import {
   DonorEntry,
@@ -41,6 +46,14 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
     null,
   );
 
+  const [availableUpdate, setAvailableUpdate] =
+    useState<ReleaseUpdateInfo | null>(null);
+  const [updateModalVisible, setUpdateModalVisible] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckFeedback, setUpdateCheckFeedback] = useState<string | null>(
+    null,
+  );
+
   const runCloudSync = useCallback(async () => {
     setSyncStatus('syncing');
     const res = await StorageService.syncWithSupabase();
@@ -51,6 +64,34 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
       setSyncStatus('synced');
     } else {
       setSyncStatus('offline');
+    }
+  }, []);
+
+  const runUpdateCheck = useCallback(async (manual: boolean) => {
+    if (manual) {
+      setCheckingUpdate(true);
+      setUpdateCheckFeedback(null);
+    }
+    try {
+      const info = await checkForAppUpdate();
+      setAvailableUpdate(info);
+      if (info.hasUpdate) {
+        setUpdateModalVisible(true);
+      } else if (manual) {
+        setUpdateCheckFeedback(
+          `You are on the latest version (v${info.currentVersion}).`,
+        );
+      }
+    } catch (err) {
+      if (manual) {
+        setUpdateCheckFeedback(
+          err instanceof Error ? err.message : 'Unable to check for updates.',
+        );
+      }
+    } finally {
+      if (manual) {
+        setCheckingUpdate(false);
+      }
     }
   }, []);
 
@@ -69,9 +110,9 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
       setDatabase(loaded);
       setIsReady(true);
 
-      // Connect & sync with Supabase in background without blocking offline usage
       if (!skipSplashDelayForTest) {
         runCloudSync();
+        runUpdateCheck(false);
       }
     } catch (err) {
       setInitError(
@@ -81,7 +122,7 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
       );
       setIsReady(true);
     }
-  }, [skipSplashDelayForTest, runCloudSync]);
+  }, [skipSplashDelayForTest, runCloudSync, runUpdateCheck]);
 
   useEffect(() => {
     initializeApp();
@@ -211,7 +252,12 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
           <DashboardScreen
             database={database}
             syncStatus={syncStatus}
+            availableUpdate={availableUpdate}
+            updateCheckFeedback={updateCheckFeedback}
+            checkingUpdate={checkingUpdate}
             onManualSync={runCloudSync}
+            onCheckForUpdate={() => runUpdateCheck(true)}
+            onOpenUpdateModal={() => setUpdateModalVisible(true)}
             onSelectRegister={setSelectedRegisterId}
             onAddRegister={handleAddRegister}
             onRenameRegister={handleRenameRegister}
@@ -229,6 +275,12 @@ export default function App({ skipSplashDelayForTest = false }: AppProps) {
             onBackToDashboard={() => setSelectedRegisterId(null)}
           />
         )}
+
+        <UpdateModal
+          visible={updateModalVisible}
+          updateInfo={availableUpdate}
+          onClose={() => setUpdateModalVisible(false)}
+        />
       </SafeAreaView>
     </SafeAreaProvider>
   );

@@ -8,7 +8,9 @@
     "android": {
       "package": "com.hopefoundation.register",
       "versionCode": 1,
-      "permissions": []
+      "permissions": [
+        "android.permission.REQUEST_INSTALL_PACKAGES"
+      ]
     },
     "plugins": [
       "expo-font"

@@ -13,6 +13,10 @@ import { BackupRestoreModal } from '../components/BackupRestoreModal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { HopeLogo } from '../components/HopeLogo';
 import { RegisterEditorModal } from '../components/RegisterEditorModal';
+import {
+  getInstalledAppVersion,
+  ReleaseUpdateInfo,
+} from '../services/UpdateService';
 import { HopeColors } from '../theme/theme';
 import { HopeDatabaseState, RegisterRecord } from '../types/donation';
 import {
@@ -26,7 +30,12 @@ export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline';
 interface DashboardScreenProps {
   database: HopeDatabaseState;
   syncStatus: SyncStatus;
+  availableUpdate: ReleaseUpdateInfo | null;
+  updateCheckFeedback: string | null;
+  checkingUpdate: boolean;
   onManualSync: () => void;
+  onCheckForUpdate: () => void;
+  onOpenUpdateModal: () => void;
   onSelectRegister: (registerId: number) => void;
   onAddRegister: (name: string) => void;
   onRenameRegister: (registerId: number, newName: string) => void;
@@ -37,7 +46,12 @@ interface DashboardScreenProps {
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   database,
   syncStatus,
+  availableUpdate,
+  updateCheckFeedback,
+  checkingUpdate,
   onManualSync,
+  onCheckForUpdate,
+  onOpenUpdateModal,
   onSelectRegister,
   onAddRegister,
   onRenameRegister,
@@ -166,6 +180,42 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}>
+        {/* In-App Update Available Banner */}
+        {availableUpdate?.hasUpdate && (
+          <TouchableOpacity
+            style={styles.updateBanner}
+            onPress={onOpenUpdateModal}
+            activeOpacity={0.85}
+            testID="update-available-banner">
+            <View style={styles.updateBannerLeft}>
+              <Icon
+                name="cellphone-arrow-down"
+                size={22}
+                color={HopeColors.white}
+              />
+              <View style={styles.updateBannerTextWrap}>
+                <Text style={styles.updateBannerTitle}>
+                  Update Available: v{availableUpdate.latestVersion}
+                </Text>
+                <Text style={styles.updateBannerSub}>
+                  Tap to download & install automatically
+                </Text>
+              </View>
+            </View>
+            <View style={styles.updateBannerChip}>
+              <Text style={styles.updateBannerChipText}>Update</Text>
+            </View>
+          </TouchableOpacity>
+        )}
+
+        {updateCheckFeedback && !availableUpdate?.hasUpdate && (
+          <View style={styles.updateFeedbackBox}>
+            <Text style={styles.updateFeedbackText}>
+              {updateCheckFeedback}
+            </Text>
+          </View>
+        )}
+
         {/* Grand Total Summary Banner */}
         <View style={styles.summaryCard}>
           <View style={styles.summaryMain}>
@@ -300,6 +350,37 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               </TouchableOpacity>
             );
           })}
+        </View>
+
+        {/* Version & Manual Update Check Footer */}
+        <View style={styles.versionFooter}>
+          <Text style={styles.versionText}>
+            HOPE FOUNDATION v{getInstalledAppVersion()}
+          </Text>
+          <TouchableOpacity
+            style={styles.checkUpdateBtn}
+            onPress={
+              availableUpdate?.hasUpdate ? onOpenUpdateModal : onCheckForUpdate
+            }
+            disabled={checkingUpdate}
+            testID="check-update-btn">
+            {checkingUpdate ? (
+              <ActivityIndicator size={12} color={HopeColors.primary} />
+            ) : (
+              <Icon
+                name="refresh"
+                size={14}
+                color={HopeColors.primary}
+              />
+            )}
+            <Text style={styles.checkUpdateText}>
+              {checkingUpdate
+                ? 'Checking...'
+                : availableUpdate?.hasUpdate
+                ? `Install v${availableUpdate.latestVersion}`
+                : 'Check for Updates'}
+            </Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
 
@@ -578,5 +659,91 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: HopeColors.textSecondary,
+  },
+  updateBanner: {
+    backgroundColor: HopeColors.green,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    elevation: 2,
+  },
+  updateBannerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  updateBannerTextWrap: {
+    flex: 1,
+  },
+  updateBannerTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: HopeColors.white,
+  },
+  updateBannerSub: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#DCFCE7',
+    marginTop: 1,
+  },
+  updateBannerChip: {
+    backgroundColor: HopeColors.white,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  updateBannerChipText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: HopeColors.greenDark,
+  },
+  updateFeedbackBox: {
+    backgroundColor: HopeColors.primarySoft,
+    borderWidth: 1,
+    borderColor: HopeColors.primaryBorder,
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  updateFeedbackText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: HopeColors.primary,
+    textAlign: 'center',
+  },
+  versionFooter: {
+    marginTop: 22,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: HopeColors.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  versionText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: HopeColors.textMuted,
+  },
+  checkUpdateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: HopeColors.surface,
+    borderWidth: 1,
+    borderColor: HopeColors.primaryBorder,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  checkUpdateText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: HopeColors.primary,
   },
 });
