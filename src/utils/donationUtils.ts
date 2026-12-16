@@ -69,33 +69,19 @@ export function isEntryBlank(entry: DonorEntry): boolean {
 
 /**
  * Ensures every register always has exactly one trailing empty row at the end
- * so the user never needs to tap an "Add Row" button.
+ * without ever deleting non-trailing rows when the user clears a donor name to rename it.
  */
 export function ensureTrailingEmptyRow(
   entries: DonorEntry[],
   registerId: number,
-  pruneMiddleBlanks: boolean = false,
 ): DonorEntry[] {
-  const cleaned: DonorEntry[] = [];
-  for (let i = 0; i < entries.length; i++) {
-    const item = entries[i];
-    const isLast = i === entries.length - 1;
-    if (isEntryBlank(item)) {
-      if (pruneMiddleBlanks && !isLast) {
-        continue;
-      }
-      if (!pruneMiddleBlanks && !isLast && i === entries.length - 2 && isEntryBlank(entries[entries.length - 1])) {
-        continue;
-      }
-    }
-    cleaned.push({
-      ...item,
-      registerId,
-      rowOrder: cleaned.length,
-    });
-  }
+  const cleaned: DonorEntry[] = entries.map((item, idx) => ({
+    ...item,
+    registerId,
+    rowOrder: idx,
+  }));
 
-  // Strip multiple trailing blank rows down to 1, or append 1 if none
+  // Strip multiple consecutive blank rows ONLY at the very end, leaving 1 trailing blank row
   while (
     cleaned.length >= 2 &&
     isEntryBlank(cleaned[cleaned.length - 1]) &&
@@ -554,7 +540,6 @@ export function validateAndParseBackupJson(jsonText: string): BackupPreview {
     entriesByRegister[reg.id] = ensureTrailingEmptyRow(
       entriesByRegister[reg.id],
       reg.id,
-      true,
     );
   }
 

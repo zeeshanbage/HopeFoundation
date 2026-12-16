@@ -48,7 +48,7 @@ interface MonthlyRegisterScreenProps {
   onBackToDashboard: () => void;
 }
 
-const MONTH_COL_WIDTH = 112;
+const MONTH_COL_WIDTH = 132;
 
 export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
   register,
@@ -75,6 +75,11 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
   const [renameModalVisible, setRenameModalVisible] = useState(false);
   const [copyDialogVisible, setCopyDialogVisible] = useState(false);
   const [blankDialogVisible, setBlankDialogVisible] = useState(false);
+  const [pendingDeleteRow, setPendingDeleteRow] = useState<{
+    entryId: string;
+    srNo: number;
+    donorName: string;
+  } | null>(null);
 
   // Reset pagination & drafts when switching register
   useEffect(() => {
@@ -86,15 +91,19 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
 
   // Ensure there is always one trailing empty row ready for typing
   const normalizedEntries = useMemo(
-    () => ensureTrailingEmptyRow(entries, register.id, false),
+    () => ensureTrailingEmptyRow(entries, register.id),
     [entries, register.id],
   );
 
-  // Separate non-blank saved entries from the trailing empty row
-  const savedEntries = useMemo(
-    () => normalizedEntries.filter(e => !isEntryBlank(e)),
-    [normalizedEntries],
-  );
+  // Saved rows = all rows except the trailing empty row (so clearing a name never deletes a row!)
+  const savedEntries = useMemo(() => {
+    if (normalizedEntries.length === 0) return [];
+    const last = normalizedEntries[normalizedEntries.length - 1];
+    if (isEntryBlank(last)) {
+      return normalizedEntries.slice(0, -1);
+    }
+    return normalizedEntries;
+  }, [normalizedEntries]);
 
   const trailingEmptyRow = useMemo(() => {
     const last = normalizedEntries[normalizedEntries.length - 1];
@@ -153,24 +162,20 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
     const updated = normalizedEntries.map(row =>
       row.id === entryId ? { ...row, donorName: nameText, updatedAt: now } : row,
     );
-    const withTrailing = ensureTrailingEmptyRow(updated, register.id, false);
+    const withTrailing = ensureTrailingEmptyRow(updated, register.id);
     onUpdateEntries(register.id, withTrailing);
 
-    const targetRow = withTrailing.find(r => r.id === entryId);
-    if (targetRow) {
-      StorageService.saveEntry(targetRow).catch(() => undefined);
+    const targetIdx = withTrailing.findIndex(r => r.id === entryId);
+    if (targetIdx >= 0) {
+      const isTrailing = targetIdx === withTrailing.length - 1;
+      StorageService.saveEntry(withTrailing[targetIdx], !isTrailing).catch(
+        () => undefined,
+      );
     }
   };
 
   const handleDonorNameBlur = (entryId: string) => {
     setFocusedCell(prev => (prev === `name_${entryId}` ? null : prev));
-    const pruned = ensureTrailingEmptyRow(normalizedEntries, register.id, true);
-    if (pruned.length !== normalizedEntries.length) {
-      onUpdateEntries(register.id, pruned);
-      StorageService.saveRegisterEntries(register.id, pruned).catch(
-        () => undefined,
-      );
-    }
   };
 
   const handleAmountChange = (
@@ -182,7 +187,7 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
     if (!validation.valid) {
       setStatusBanner({
         type: 'error',
-        text: `${SHORT_MONTHS[monthIdx]}: ${validation.error}`,
+        text: `${MONTHS[monthIdx]}: ${validation.error}`,
       });
       return;
     }
@@ -202,17 +207,20 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
       return { ...row, amounts: nextAmounts, updatedAt: now };
     });
 
-    const withTrailing = ensureTrailingEmptyRow(updated, register.id, false);
+    const withTrailing = ensureTrailingEmptyRow(updated, register.id);
     onUpdateEntries(register.id, withTrailing);
 
-    const targetRow = withTrailing.find(r => r.id === entryId);
-    if (targetRow) {
-      StorageService.saveEntry(targetRow).catch(() => {
-        setStatusBanner({
-          type: 'error',
-          text: 'Could not save donation entry locally.',
-        });
-      });
+    const targetIdx = withTrailing.findIndex(r => r.id === entryId);
+    if (targetIdx >= 0) {
+      const isTrailing = targetIdx === withTrailing.length - 1;
+      StorageService.saveEntry(withTrailing[targetIdx], !isTrailing).catch(
+        () => {
+          setStatusBanner({
+            type: 'error',
+            text: 'Could not save donation entry locally.',
+          });
+        },
+      );
     }
   };
 
@@ -225,14 +233,20 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
       delete copy[draftKey];
       return copy;
     });
+  };
 
-    const pruned = ensureTrailingEmptyRow(normalizedEntries, register.id, true);
-    if (pruned.length !== normalizedEntries.length) {
-      onUpdateEntries(register.id, pruned);
-      StorageService.saveRegisterEntries(register.id, pruned).catch(
-        () => undefined,
-      );
-    }
+  const confirmDeleteRow = async () => {
+    if (!pendingDeleteRow) return;
+    const target = pendingDeleteRow;
+    setPendingDeleteRow(null);
+    const remaining = normalizedEntries.filter(r => r.id !== target.entryId);
+    const nextEntries = ensureTrailingEmptyRow(remaining, register.id);
+    onUpdateEntries(register.id, nextEntries);
+    await StorageService.saveRegisterEntries(register.id, nextEntries);
+    setStatusBanner({
+      type: 'success',
+      text: `Removed row ${target.srNo}${target.donorName ? ` (${target.donorName})` : ''}.`,
+    });
   };
 
   const handleExpandEntries = () => {
@@ -452,7 +466,7 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
             <Text style={styles.tableMetaText}>
               {savedEntries.length === 0
                 ? 'Type in Row 1 — new row adds automatically'
-                : `Showing ${Math.min(visibleLimit, savedEntries.length)} of ${savedEntries.length} Entries (+ blank row)`}
+                : `${savedEntries.length} Entries • Hold Sr.No to remove row`}
             </Text>
             <TouchableOpacity
               onPress={() => setRenameModalVisible(true)}
@@ -463,7 +477,7 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
           </View>
 
           <View style={styles.singleMonthTable}>
-            {/* Table Header: Sr.No | Donor Name | Selected Month (₹) */}
+            {/* Table Header: Sr.No | Donor Name | Full Month Name (₹) */}
             <View style={styles.tableRow}>
               <View style={[styles.headerCell, styles.srCol]}>
                 <Text style={styles.headerText}>Sr.No</Text>
@@ -478,16 +492,19 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
                   styles.headerCellActive,
                   styles.lastColNoBorder,
                 ]}>
-                <Text style={styles.headerText}>
-                  {SHORT_MONTHS[selectedMonthIndex]} (₹)
+                <Text style={styles.headerText} numberOfLines={1}>
+                  {MONTHS[selectedMonthIndex]} (₹)
                 </Text>
               </View>
             </View>
 
             {/* Dynamic Donor Rows (always keeps 1 trailing empty row) */}
             {displayedRows.map((entry, idx) => {
-              const isTrailing = isEntryBlank(entry);
-              const rowSrNo = isTrailing ? savedEntries.length + 1 : idx + 1;
+              const isTrailingRow =
+                trailingEmptyRow !== null && entry.id === trailingEmptyRow.id;
+              const rowSrNo = isTrailingRow
+                ? savedEntries.length + 1
+                : idx + 1;
               const nameFocusKey = `name_${entry.id}`;
               const draftKey = `${entry.id}_${selectedMonthIndex}`;
               const val = entry.amounts[selectedMonthIndex];
@@ -503,17 +520,30 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
                   key={entry.id}
                   style={[
                     styles.tableRow,
-                    isTrailing && styles.trailingBlankRow,
+                    isTrailingRow && styles.trailingBlankRow,
                   ]}>
-                  <View style={[styles.dataCell, styles.srCol]}>
+                  <TouchableOpacity
+                    style={[styles.dataCell, styles.srCol]}
+                    activeOpacity={isTrailingRow ? 1 : 0.7}
+                    onLongPress={() => {
+                      if (!isTrailingRow) {
+                        setPendingDeleteRow({
+                          entryId: entry.id,
+                          srNo: rowSrNo,
+                          donorName: entry.donorName,
+                        });
+                      }
+                    }}
+                    delayLongPress={450}
+                    testID={`sr-cell-${rowSrNo}`}>
                     <Text
                       style={[
                         styles.srText,
-                        isTrailing && styles.srTextMuted,
+                        isTrailingRow && styles.srTextMuted,
                       ]}>
                       {rowSrNo}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
 
                   <View
                     style={[
@@ -528,9 +558,11 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
                       onFocus={() => setFocusedCell(nameFocusKey)}
                       onBlur={() => handleDonorNameBlur(entry.id)}
                       placeholder={
-                        isTrailing ? 'New donor name...' : 'Donor name'
+                        isTrailingRow ? 'New donor name...' : 'Donor name'
                       }
                       placeholderTextColor={HopeColors.disabledText}
+                      multiline={false}
+                      scrollEnabled={false}
                       testID={`donor-name-input-${rowSrNo}`}
                     />
                   </View>
@@ -544,22 +576,30 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
                       val !== null && styles.filledAmountCell,
                       isAmountFocused && styles.cellFocused,
                     ]}>
-                    <TextInput
-                      style={styles.amountInput}
-                      value={displayVal}
-                      onChangeText={txt =>
-                        handleAmountChange(entry.id, selectedMonthIndex, txt)
-                      }
-                      onFocus={() => setFocusedCell(draftKey)}
-                      onBlur={() =>
-                        handleAmountBlur(entry.id, selectedMonthIndex)
-                      }
-                      keyboardType="decimal-pad"
-                      placeholder="0"
-                      placeholderTextColor={HopeColors.disabledText}
-                      selectTextOnFocus
-                      testID={`amount-input-${rowSrNo}-${selectedMonthIndex}`}
-                    />
+                    <View
+                      style={[
+                        styles.amountInputWrap,
+                        isAmountFocused && styles.amountInputWrapFocused,
+                      ]}>
+                      <Text style={styles.currencySymbol}>₹</Text>
+                      <TextInput
+                        style={styles.amountInput}
+                        value={displayVal}
+                        onChangeText={txt =>
+                          handleAmountChange(entry.id, selectedMonthIndex, txt)
+                        }
+                        onFocus={() => setFocusedCell(draftKey)}
+                        onBlur={() =>
+                          handleAmountBlur(entry.id, selectedMonthIndex)
+                        }
+                        keyboardType="decimal-pad"
+                        placeholder="0"
+                        placeholderTextColor={HopeColors.disabledText}
+                        multiline={false}
+                        scrollEnabled={false}
+                        testID={`amount-input-${rowSrNo}-${selectedMonthIndex}`}
+                      />
+                    </View>
                   </View>
                 </View>
               );
@@ -572,7 +612,7 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
               />
               <View style={[styles.footerCell, styles.nameColFlex]}>
                 <Text style={styles.footerTotalLabel}>
-                  Total ({SHORT_MONTHS[selectedMonthIndex]})
+                  Total ({MONTHS[selectedMonthIndex]})
                 </Text>
               </View>
               <View
@@ -772,6 +812,20 @@ export const MonthlyRegisterScreen: React.FC<MonthlyRegisterScreenProps> = ({
         }
         onConfirm={confirmNewBlankSheet}
         onCancel={() => setBlankDialogVisible(false)}
+      />
+
+      <ConfirmDialog
+        visible={pendingDeleteRow !== null}
+        title="Remove Donor Row?"
+        tone="danger"
+        confirmLabel="Delete Row"
+        message={
+          pendingDeleteRow
+            ? `Delete Row ${pendingDeleteRow.srNo}${pendingDeleteRow.donorName ? ` ("${pendingDeleteRow.donorName}")` : ''} and all its monthly amounts from ${register.name}?`
+            : ''
+        }
+        onConfirm={confirmDeleteRow}
+        onCancel={() => setPendingDeleteRow(null)}
       />
     </KeyboardAvoidingView>
   );
@@ -1066,18 +1120,36 @@ const styles = StyleSheet.create({
     color: HopeColors.textPrimary,
     paddingHorizontal: 6,
   },
-  amountInput: {
+  amountInputWrap: {
     width: '100%',
     height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: HopeColors.white,
     borderWidth: 1,
     borderColor: HopeColors.borderStrong,
     borderRadius: 6,
-    textAlign: 'center',
+    paddingHorizontal: 8,
+  },
+  amountInputWrapFocused: {
+    borderColor: HopeColors.primary,
+    borderWidth: 1.5,
+  },
+  currencySymbol: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: HopeColors.greenDark,
+    marginRight: 4,
+  },
+  amountInput: {
+    flex: 1,
+    height: 36,
+    textAlign: 'right',
     fontSize: 13,
     fontWeight: '700',
     color: HopeColors.textPrimary,
-    paddingHorizontal: 4,
+    paddingHorizontal: 2,
+    paddingVertical: 0,
   },
   tableFooterRow: {
     flexDirection: 'row',

@@ -164,6 +164,38 @@ describe('HOPE FOUNDATION – Full Dynamic App Integration', () => {
     });
     expect(findByTestID(root, 'amount-input-2-0').props.value).toBe('');
     expect(queryByTestID(root, 'status-banner')).not.toBeNull();
+
+    // Full month header is displayed
+    expect(allTexts.some(t => t.includes('January (₹)'))).toBe(true);
+
+    // Clearing Row 1 donor name while renaming MUST NOT delete Row 1
+    await ReactTestRenderer.act(async () => {
+      findByTestID(root, 'donor-name-input-1').props.onChangeText('');
+      findByTestID(root, 'donor-name-input-1').props.onBlur();
+    });
+    expect(queryByTestID(root, 'donor-name-input-1')).not.toBeNull();
+    expect(findByTestID(root, 'donor-name-input-1').props.value).toBe('');
+
+    // Enter a 20-char donor name on Row 1 and verify it stays intact
+    const longName = 'Muhammad Zeeshan Bage';
+    await ReactTestRenderer.act(async () => {
+      findByTestID(root, 'donor-name-input-1').props.onChangeText(longName);
+      findByTestID(root, 'donor-name-input-1').props.onBlur();
+    });
+    expect(findByTestID(root, 'donor-name-input-1').props.value).toBe(longName);
+
+    // Long-pressing Sr.No opens removal confirmation and removes row when confirmed
+    await ReactTestRenderer.act(async () => {
+      findByTestID(root, 'sr-cell-1').props.onLongPress();
+    });
+    expect(getTextContent(findByTestID(root, 'confirm-dialog'))).toContain(
+      'Remove Donor Row?',
+    );
+    await ReactTestRenderer.act(async () => {
+      await findByTestID(root, 'confirm-dialog-confirm').props.onPress();
+    });
+    await flushPromises();
+    expect(getTextContent(findByTestID(root, 'total-amount-text'))).toBe('₹0');
   });
 
   test('3. Paginates >30 entries with TOTAL above expand button and includes hidden entries', async () => {

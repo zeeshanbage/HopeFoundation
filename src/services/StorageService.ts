@@ -270,6 +270,8 @@ class StorageServiceClass {
   private adapter: NativeHopeStorage;
   private writeQueue: Promise<unknown> = Promise.resolve();
   private syncInFlight: Promise<CloudSyncResult> | null = null;
+  private syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private localMutationSeq = 0;
 
   constructor() {
     const nativeMod = NativeModules?.HopeStorageModule as
@@ -286,6 +288,11 @@ class StorageServiceClass {
     this.adapter = customAdapter ?? new InMemoryHopeStorage();
     this.writeQueue = Promise.resolve();
     this.syncInFlight = null;
+    if (this.syncDebounceTimer) {
+      clearTimeout(this.syncDebounceTimer);
+      this.syncDebounceTimer = null;
+    }
+    this.localMutationSeq = 0;
   }
 
   private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
@@ -317,9 +324,7 @@ class StorageServiceClass {
         ...rawEntry,
         amounts: normalizeAmounts(rawEntry.amounts),
       };
-      if (!isEntryBlank(entry)) {
-        entriesByRegister[rawEntry.registerId].push(entry);
-      }
+      entriesByRegister[rawEntry.registerId].push(entry);
     }
 
     for (const reg of registers) {
@@ -327,7 +332,6 @@ class StorageServiceClass {
       entriesByRegister[reg.id] = ensureTrailingEmptyRow(
         entriesByRegister[reg.id],
         reg.id,
-        true,
       );
     }
 
@@ -341,6 +345,7 @@ class StorageServiceClass {
   }
 
   saveRegister(register: RegisterRecord): Promise<boolean> {
+    this.localMutationSeq++;
     const now = register.updatedAt || Date.now();
     return this.enqueueWrite(async () => {
       await this.adapter.upsertRegister(
@@ -356,6 +361,7 @@ class StorageServiceClass {
   }
 
   deleteRegister(registerId: number): Promise<boolean> {
+    this.localMutationSeq++;
     return this.enqueueWrite(async () => {
       await this.adapter.deleteRegister(registerId, true);
       this.triggerBackgroundSync();
@@ -363,10 +369,11 @@ class StorageServiceClass {
     });
   }
 
-  saveEntry(entry: DonorEntry): Promise<boolean> {
+  saveEntry(entry: DonorEntry, keepIfBlank: boolean = false): Promise<boolean> {
+    this.localMutationSeq++;
     const now = entry.updatedAt || Date.now();
     return this.enqueueWrite(async () => {
-      if (isEntryBlank(entry)) {
+      if (!keepIfBlank && isEntryBlank(entry)) {
         await this.adapter.deleteEntry(entry.id, true);
       } else {
         await this.adapter.upsertEntry(
@@ -384,12 +391,24 @@ class StorageServiceClass {
     });
   }
 
+  deleteEntry(entryId: string): Promise<boolean> {
+    this.localMutationSeq++;
+    return this.enqueueWrite(async () => {
+      await this.adapter.deleteEntry(entryId, true);
+      this.triggerBackgroundSync();
+      return true;
+    });
+  }
+
   saveRegisterEntries(
     registerId: number,
     entries: DonorEntry[],
   ): Promise<boolean> {
-    const nonBlank = entries
-      .filter(e => !isEntryBlank(e))
+    this.localMutationSeq++;
+    // Keep all rows except the single trailing blank row at the very end
+    const normalized = ensureTrailingEmptyRow(entries, registerId);
+    const persistable = normalized
+      .slice(0, Math.max(0, normalized.length - 1))
       .map((e, idx) => ({
         ...e,
         registerId,
@@ -401,7 +420,7 @@ class StorageServiceClass {
     return this.enqueueWrite(async () => {
       await this.adapter.saveRegisterEntries(
         registerId,
-        JSON.stringify(nonBlank),
+        JSON.stringify(persistable),
         true,
       );
       this.triggerBackgroundSync();
@@ -420,8 +439,9 @@ class StorageServiceClass {
     const targetMonth = fromMonthIndex + 1;
     const now = Date.now();
 
-    const updated = currentEntries.map(entry => {
-      if (isEntryBlank(entry)) {
+    const updated = currentEntries.map((entry, idx) => {
+      const isTrailing = idx === currentEntries.length - 1 && isEntryBlank(entry);
+      if (isTrailing) {
         return entry;
       }
       const nextAmounts = [...entry.amounts];
@@ -433,7 +453,7 @@ class StorageServiceClass {
       };
     });
 
-    const normalized = ensureTrailingEmptyRow(updated, registerId, true);
+    const normalized = ensureTrailingEmptyRow(updated, registerId);
     await this.saveRegisterEntries(registerId, normalized);
     return normalized;
   }
@@ -444,8 +464,9 @@ class StorageServiceClass {
     currentEntries: DonorEntry[],
   ): Promise<DonorEntry[]> {
     const now = Date.now();
-    const updated = currentEntries.map(entry => {
-      if (isEntryBlank(entry)) {
+    const updated = currentEntries.map((entry, idx) => {
+      const isTrailing = idx === currentEntries.length - 1 && isEntryBlank(entry);
+      if (isTrailing) {
         return entry;
       }
       const nextAmounts = [...entry.amounts];
@@ -457,12 +478,13 @@ class StorageServiceClass {
       };
     });
 
-    const normalized = ensureTrailingEmptyRow(updated, registerId, true);
+    const normalized = ensureTrailingEmptyRow(updated, registerId);
     await this.saveRegisterEntries(registerId, normalized);
     return normalized;
   }
 
   restoreFullDatabase(database: HopeDatabaseState): Promise<boolean> {
+    this.localMutationSeq++;
     const now = Date.now();
     const regsPayload = database.registers.map((r, idx) => ({
       id: r.id,
@@ -501,8 +523,13 @@ class StorageServiceClass {
 
   private triggerBackgroundSync() {
     if (!getSupabaseClient()) return;
-    // Best-effort non-blocking sync
-    this.syncWithSupabase().catch(() => undefined);
+    if (this.syncDebounceTimer) {
+      clearTimeout(this.syncDebounceTimer);
+    }
+    this.syncDebounceTimer = setTimeout(() => {
+      this.syncDebounceTimer = null;
+      this.syncWithSupabase().catch(() => undefined);
+    }, 1200);
   }
 
   async syncWithSupabase(): Promise<CloudSyncResult> {
@@ -518,6 +545,7 @@ class StorageServiceClass {
     const run = (async (): Promise<CloudSyncResult> => {
       try {
         await this.flushPendingWrites();
+        const seqAtStart = this.localMutationSeq;
         const local = await this.adapter.loadDatabase();
 
         // 1. Push queued deletions
@@ -557,10 +585,8 @@ class StorageServiceClass {
           if (error) throw new Error(error.message);
         }
 
-        // 3. Push dirty entries (non-blank)
-        const dirtyEntries = local.entries.filter(
-          e => e.dirty && !isEntryBlank(e),
-        );
+        // 3. Push dirty entries (including renamed rows whose name was temporarily cleared)
+        const dirtyEntries = local.entries.filter(e => e.dirty);
         if (dirtyEntries.length > 0) {
           const { error } = await supabase.from('hf_entries').upsert(
             dirtyEntries.map(e => ({
@@ -576,6 +602,12 @@ class StorageServiceClass {
           if (error) throw new Error(error.message);
         }
 
+        // If user edited anything while push was in flight, abort overwriting local state & re-sync
+        if (this.localMutationSeq !== seqAtStart) {
+          this.triggerBackgroundSync();
+          return { synced: false };
+        }
+
         await this.adapter.markSynced();
 
         // 4. Pull authoritative state from Supabase
@@ -588,7 +620,6 @@ class StorageServiceClass {
         if (regFetchErr) throw new Error(regFetchErr.message);
 
         if (!remoteRegs || remoteRegs.length === 0) {
-          // Seed cloud with current local registers if cloud is empty
           const seedRegs =
             local.registers.length > 0
               ? local.registers
@@ -613,6 +644,12 @@ class StorageServiceClass {
           .order('row_order', { ascending: true });
 
         if (entryFetchErr) throw new Error(entryFetchErr.message);
+
+        // Guard again right before touching local SQLite or React state
+        if (this.localMutationSeq !== seqAtStart) {
+          this.triggerBackgroundSync();
+          return { synced: false };
+        }
 
         const mappedRegs: RegisterRecord[] = remoteRegs.map(r => ({
           id: Number(r.id),
